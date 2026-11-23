@@ -77,6 +77,8 @@ export function useEditorStore() {
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [autoSync, setAutoSync] = useState(false);
   const lastMtimeRef = useRef<number>(0);
+  const layerAnchorIdRef = useRef<string>(manager.doc.activeLayerId);
+  const frameAnchorRef = useRef<number>(manager.doc.activeFrameIndex);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -155,6 +157,8 @@ export function useEditorStore() {
     (doc: PixelDocument, wsPath: string | null = null) => {
       setIsPlaying(false);
       manager.loadDocument(doc);
+      layerAnchorIdRef.current = doc.activeLayerId;
+      frameAnchorRef.current = doc.activeFrameIndex;
       setWorkspacePath(wsPath);
       setPan({ x: 0, y: 0 });
       const fitZoom = Math.max(2, Math.min(24, Math.floor(420 / Math.max(doc.width, doc.height))));
@@ -162,6 +166,120 @@ export function useEditorStore() {
       bump();
     },
     [manager, bump],
+  );
+
+  // Standard Ctrl / Shift multi-selection for Layers
+  const selectLayerByClick = useCallback(
+    (layerId: string, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+      const doc = manager.doc;
+      const validAnchor = doc.layers.some((l) => l.id === layerAnchorIdRef.current)
+        ? layerAnchorIdRef.current
+        : doc.activeLayerId;
+
+      if (mods.shiftKey) {
+        if (mods.ctrlKey) {
+          // Ctrl+Shift+Click: add contiguous range [anchor..layerId] to existing selection
+          const aIdx = doc.layers.findIndex((l) => l.id === validAnchor);
+          const bIdx = doc.layers.findIndex((l) => l.id === layerId);
+          if (aIdx >= 0 && bIdx >= 0) {
+            const lo = Math.min(aIdx, bIdx);
+            const hi = Math.max(aIdx, bIdx);
+            const rangeIds = doc.layers.slice(lo, hi + 1).map((l) => l.id);
+            dispatch({ type: 'layer-select', layers: rangeIds, mode: 'add' }, false);
+          }
+        } else {
+          dispatch(
+            { type: 'layer-select', layer: layerId, mode: 'range', anchorLayer: validAnchor },
+            false,
+          );
+        }
+      } else if (mods.ctrlKey) {
+        dispatch({ type: 'layer-select', layer: layerId, mode: 'toggle' }, false);
+        layerAnchorIdRef.current = layerId;
+      } else {
+        dispatch({ type: 'layer-select', layer: layerId, mode: 'replace' }, false);
+        layerAnchorIdRef.current = layerId;
+      }
+    },
+    [manager, dispatch],
+  );
+
+  // Standard Ctrl / Shift multi-selection for Frames
+  const selectFrameByClick = useCallback(
+    (frameIdx: number, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+      const doc = manager.doc;
+      const anchor = Math.max(0, Math.min(doc.frames.length - 1, frameAnchorRef.current));
+
+      if (mods.shiftKey) {
+        if (mods.ctrlKey) {
+          const lo = Math.min(anchor, frameIdx);
+          const hi = Math.max(anchor, frameIdx);
+          const range: number[] = [];
+          for (let i = lo; i <= hi; i++) range.push(i);
+          dispatch({ type: 'frame-select', frames: range, mode: 'add' }, false);
+        } else {
+          dispatch(
+            { type: 'frame-select', frame: frameIdx, mode: 'range', anchorFrame: anchor },
+            false,
+          );
+        }
+      } else if (mods.ctrlKey) {
+        dispatch({ type: 'frame-select', frame: frameIdx, mode: 'toggle' }, false);
+        frameAnchorRef.current = frameIdx;
+      } else {
+        dispatch({ type: 'frame-select', frame: frameIdx, mode: 'replace' }, false);
+        frameAnchorRef.current = frameIdx;
+      }
+    },
+    [manager, dispatch],
+  );
+
+  // Timeline Cel click (supports Shift rectangular range and Ctrl additive/toggle)
+  const selectCelByClick = useCallback(
+    (layerId: string, frameIdx: number, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+      if (mods.shiftKey) {
+        selectLayerByClick(layerId, { shiftKey: true, ctrlKey: mods.ctrlKey });
+        selectFrameByClick(frameIdx, { shiftKey: true, ctrlKey: mods.ctrlKey });
+      } else if (mods.ctrlKey) {
+        const doc = manager.doc;
+        const layerAlready = doc.selectedLayerIds.includes(layerId);
+        const frameAlready = doc.selectedFrameIndices.includes(frameIdx);
+        if (layerAlready && !frameAlready) {
+          selectFrameByClick(frameIdx, { ctrlKey: true });
+        } else if (!layerAlready && frameAlready) {
+          selectLayerByClick(layerId, { ctrlKey: true });
+        } else if (layerAlready && frameAlready) {
+          if (doc.selectedFrameIndices.length > 1) selectFrameByClick(frameIdx, { ctrlKey: true });
+          else if (doc.selectedLayerIds.length > 1) selectLayerByClick(layerId, { ctrlKey: true });
+        } else {
+          dispatch({ type: 'layer-select', layer: layerId, mode: 'add' }, false);
+          dispatch({ type: 'frame-select', frame: frameIdx, mode: 'add' }, false);
+          layerAnchorIdRef.current = layerId;
+          frameAnchorRef.current = frameIdx;
+        }
+      } else {
+        selectLayerByClick(layerId, {});
+        selectFrameByClick(frameIdx, {});
+      }
+    },
+    [manager, dispatch, selectLayerByClick, selectFrameByClick],
+  );
+
+  const reorderLayers = useCallback(
+    (layerIds: string[], insertBeforeDocIndex: number) => {
+      dispatch({ type: 'layer-reorder', layers: layerIds, toIndex: insertBeforeDocIndex });
+    },
+    [dispatch],
+  );
+
+  const reorderFrames = useCallback(
+    (frameIndices: number[], insertBeforeIndex: number) => {
+      const res = dispatch({ type: 'frame-reorder', frames: frameIndices, toIndex: insertBeforeIndex });
+      if (res) {
+        frameAnchorRef.current = manager.doc.activeFrameIndex;
+      }
+    },
+    [dispatch, manager],
   );
 
   const openWorkspaceFile = useCallback(
@@ -478,6 +596,11 @@ export function useEditorStore() {
     cutSelection,
     pasteClipboard,
     loadNewDocument,
+    selectLayerByClick,
+    selectFrameByClick,
+    selectCelByClick,
+    reorderLayers,
+    reorderFrames,
     openWorkspaceFile,
     saveToWorkspace,
     downloadProjectFile,

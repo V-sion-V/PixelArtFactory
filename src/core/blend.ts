@@ -3,7 +3,6 @@ import { clampByte } from './color.js';
 import { createBuffer } from './pixel-buffer.js';
 
 function blendChannel(mode: BlendMode, dst: number, src: number): number {
-  // dst and src are normalized [0, 1]
   switch (mode) {
     case 'normal':
       return src;
@@ -28,60 +27,111 @@ function blendChannel(mode: BlendMode, dst: number, src: number): number {
   }
 }
 
+function blendPixelIndices(
+  dst: Uint8ClampedArray,
+  dIdx: number,
+  src: Uint8ClampedArray,
+  sIdx: number,
+  layerAlphaFactor: number,
+  blendMode: BlendMode,
+): void {
+  const rawSa = src[sIdx + 3];
+  if (rawSa === 0) return;
+
+  const sa = (rawSa / 255) * layerAlphaFactor;
+  if (sa <= 0) return;
+
+  const da = dst[dIdx + 3] / 255;
+  const outA = sa + da * (1 - sa);
+  if (outA <= 0) return;
+
+  const sr = src[sIdx] / 255;
+  const sg = src[sIdx + 1] / 255;
+  const sb = src[sIdx + 2] / 255;
+
+  if (da === 0) {
+    dst[dIdx] = src[sIdx];
+    dst[dIdx + 1] = src[sIdx + 1];
+    dst[dIdx + 2] = src[sIdx + 2];
+    dst[dIdx + 3] = clampByte(sa * 255);
+    return;
+  }
+
+  const dr = dst[dIdx] / 255;
+  const dg = dst[dIdx + 1] / 255;
+  const db = dst[dIdx + 2] / 255;
+
+  const br = blendMode === 'normal' ? sr : blendChannel(blendMode, dr, sr);
+  const bg = blendMode === 'normal' ? sg : blendChannel(blendMode, dg, sg);
+  const bb = blendMode === 'normal' ? sb : blendChannel(blendMode, db, sb);
+
+  const cr = ((1 - da) * sr + da * br) * sa + dr * da * (1 - sa);
+  const cg = ((1 - da) * sg + da * bg) * sa + dg * da * (1 - sa);
+  const cb = ((1 - da) * sb + da * bb) * sa + db * da * (1 - sa);
+
+  dst[dIdx] = clampByte((cr / outA) * 255);
+  dst[dIdx + 1] = clampByte((cg / outA) * 255);
+  dst[dIdx + 2] = clampByte((cb / outA) * 255);
+  dst[dIdx + 3] = clampByte(outA * 255);
+}
+
 /**
- * Composites `src` buffer over `dst` buffer in-place using SVG/Photoshop/Aseprite blend math.
+ * Composites same-sized `src` buffer over `dst` buffer in-place.
  */
 export function blendBufferOnto(
   dst: Uint8ClampedArray,
   src: Uint8ClampedArray,
-  opacity: number, // 0..255
+  opacity: number,
+  blendMode: BlendMode,
+): void {
+  if (opacity <= 0) return;
+  const layerAlphaFactor = opacity / 255;
+  for (let i = 0; i < dst.length; i += 4) {
+    blendPixelIndices(dst, i, src, i, layerAlphaFactor, blendMode);
+  }
+}
+
+/**
+ * Composites a positioned `src` buffer `(srcX, srcY, srcW, srcH)` onto `dst` `(dstX, dstY, dstW, dstH)`.
+ * Automatically clips to `dst` bounds without mutating `src`.
+ */
+export function blendPositionedBufferOnto(
+  dst: Uint8ClampedArray,
+  dstX: number,
+  dstY: number,
+  dstW: number,
+  dstH: number,
+  src: Uint8ClampedArray,
+  srcX: number,
+  srcY: number,
+  srcW: number,
+  srcH: number,
+  opacity: number,
   blendMode: BlendMode,
 ): void {
   if (opacity <= 0) return;
   const layerAlphaFactor = opacity / 255;
 
-  for (let i = 0; i < dst.length; i += 4) {
-    const rawSa = src[i + 3];
-    if (rawSa === 0) continue;
+  const x0 = Math.max(dstX, srcX);
+  const y0 = Math.max(dstY, srcY);
+  const x1 = Math.min(dstX + dstW, srcX + srcW);
+  const y1 = Math.min(dstY + dstH, srcY + srcH);
 
-    const sa = (rawSa / 255) * layerAlphaFactor;
-    if (sa <= 0) continue;
-
-    const da = dst[i + 3] / 255;
-    const outA = sa + da * (1 - sa);
-    if (outA <= 0) continue;
-
-    const sr = src[i] / 255;
-    const sg = src[i + 1] / 255;
-    const sb = src[i + 2] / 255;
-
-    if (da === 0) {
-      dst[i] = src[i];
-      dst[i + 1] = src[i + 1];
-      dst[i + 2] = src[i + 2];
-      dst[i + 3] = clampByte(sa * 255);
-      continue;
+  for (let cy = y0; cy < y1; cy++) {
+    const sy = cy - srcY;
+    const dy = cy - dstY;
+    for (let cx = x0; cx < x1; cx++) {
+      const sx = cx - srcX;
+      const dx = cx - dstX;
+      blendPixelIndices(
+        dst,
+        (dy * dstW + dx) * 4,
+        src,
+        (sy * srcW + sx) * 4,
+        layerAlphaFactor,
+        blendMode,
+      );
     }
-
-    const dr = dst[i] / 255;
-    const dg = dst[i + 1] / 255;
-    const db = dst[i + 2] / 255;
-
-    const br = blendMode === 'normal' ? sr : blendChannel(blendMode, dr, sr);
-    const bg = blendMode === 'normal' ? sg : blendChannel(blendMode, dg, sg);
-    const bb = blendMode === 'normal' ? sb : blendChannel(blendMode, db, sb);
-
-    // W3C Compositing & Blending formula:
-    // Cs' = (1 - da)*Cs + da*B(Cd, Cs)
-    // Co = (sa * Cs' + da * (1 - sa) * Cd) / outA
-    const cr = ((1 - da) * sr + da * br) * sa + dr * da * (1 - sa);
-    const cg = ((1 - da) * sg + da * bg) * sa + dg * da * (1 - sa);
-    const cb = ((1 - da) * sb + da * bb) * sa + db * da * (1 - sa);
-
-    dst[i] = clampByte((cr / outA) * 255);
-    dst[i + 1] = clampByte((cg / outA) * 255);
-    dst[i + 2] = clampByte((cb / outA) * 255);
-    dst[i + 3] = clampByte(outA * 255);
   }
 }
 
@@ -90,6 +140,8 @@ export interface CompositeOptions {
   ignoreVisibility?: boolean;
   overlayLayerId?: string;
   overlayBuffer?: Uint8ClampedArray;
+  /** Optional live delta offsets (layerId -> {dx, dy}) for smooth move previews without mutating doc. */
+  layerOffsetOverrides?: Record<string, { dx: number; dy: number }>;
 }
 
 export function compositeFrame(
@@ -107,14 +159,45 @@ export function compositeFrame(
 
     const cel = doc.cels[celKey(layer.id, frame.id)];
     const baseBuf = cel ? doc.buffers[cel.bufferId] : undefined;
+    const delta = options.layerOffsetOverrides?.[layer.id];
+    const celX = (cel?.x ?? 0) + (delta?.dx ?? 0);
+    const celY = (cel?.y ?? 0) + (delta?.dy ?? 0);
 
     if (options.overlayLayerId === layer.id && options.overlayBuffer) {
-      // Blend base cel first, then live preview overlay in active layer's opacity/blend mode
-      const temp = baseBuf ? new Uint8ClampedArray(baseBuf) : createBuffer(doc.width, doc.height);
+      const temp = createBuffer(doc.width, doc.height);
+      if (baseBuf) {
+        blendPositionedBufferOnto(
+          temp,
+          0,
+          0,
+          doc.width,
+          doc.height,
+          baseBuf.data,
+          celX,
+          celY,
+          baseBuf.width,
+          baseBuf.height,
+          255,
+          'normal',
+        );
+      }
       blendBufferOnto(temp, options.overlayBuffer, 255, 'normal');
       blendBufferOnto(out, temp, layer.opacity, layer.blendMode);
     } else if (baseBuf) {
-      blendBufferOnto(out, baseBuf, layer.opacity, layer.blendMode);
+      blendPositionedBufferOnto(
+        out,
+        0,
+        0,
+        doc.width,
+        doc.height,
+        baseBuf.data,
+        celX,
+        celY,
+        baseBuf.width,
+        baseBuf.height,
+        layer.opacity,
+        layer.blendMode,
+      );
     }
   }
 
@@ -150,10 +233,10 @@ export function compositeOnionSkin(
   };
 
   for (let d = prevFrames; d >= 1; d--) {
-    tintAndComposite(frameIndex - d, 255, 70, 90, 0.32 / d); // Red/rose tint for previous frames
+    tintAndComposite(frameIndex - d, 255, 70, 90, 0.32 / d);
   }
   for (let d = nextFrames; d >= 1; d--) {
-    tintAndComposite(frameIndex + d, 70, 150, 255, 0.28 / d); // Blue/cyan tint for next frames
+    tintAndComposite(frameIndex + d, 70, 150, 255, 0.28 / d);
   }
   return out;
 }

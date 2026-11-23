@@ -3,10 +3,14 @@ import {
   type Anchor,
   type BlendMode,
   type BrushConfig,
+  type CelBuffer,
+  type CelRef,
   type FlipDirection,
   type Layer,
+  type MultiSelectMode,
   type PixelDocument,
   type Point,
+  type Rect,
   type RotateAngle,
   type SelectionMode,
   type TagDirection,
@@ -16,16 +20,21 @@ import {
   base64ToUint8,
   blendPixelOver,
   cloneBuffer,
+  cloneCelBuffer,
   createBuffer,
+  createCelBuffer,
+  expandCelBufferToCover,
   getBufferBounds,
   getPixel,
   isBufferEmpty,
+  renderCelToCanvasBuffer,
 } from './pixel-buffer.js';
-import { blendBufferOnto, compositeFrame } from './blend.js';
+import { blendPositionedBufferOnto, compositeFrame } from './blend.js';
 import {
   clearSelectedPixels,
   getSelectionBounds,
   invertSelection,
+  isSelected,
   selectAll,
   selectEllipse,
   selectMagicWand,
@@ -49,9 +58,8 @@ import {
   type OutlineMode,
 } from './color-adjust.js';
 import {
-  cropBuffer,
+  computeAnchorOffset,
   flipBuffer,
-  resizeBufferCanvas,
   resizeBufferNearest,
   rotateBuffer,
   shiftBuffer,
@@ -137,7 +145,9 @@ export type Operation =
   | {
       type: 'clear';
       layer?: LayerSelector;
+      layers?: LayerSelector[];
       frame?: number;
+      frames?: number[];
     }
   | {
       type: 'paste-rgba';
@@ -274,7 +284,9 @@ export type Operation =
       dy: number;
       wrap?: boolean;
       layer?: LayerSelector;
+      layers?: LayerSelector[];
       frame?: number;
+      frames?: number[];
     }
   // Layers
   | {
@@ -284,25 +296,46 @@ export type Operation =
       blendMode?: BlendMode;
       index?: number;
     }
-  | { type: 'layer-remove'; layer?: LayerSelector }
+  | { type: 'layer-remove'; layer?: LayerSelector; layers?: LayerSelector[] }
   | { type: 'layer-rename'; layer?: LayerSelector; name: string }
-  | { type: 'layer-visibility'; layer?: LayerSelector; visible: boolean }
-  | { type: 'layer-lock'; layer?: LayerSelector; locked: boolean }
-  | { type: 'layer-opacity'; layer?: LayerSelector; opacity: number }
-  | { type: 'layer-blend'; layer?: LayerSelector; blendMode: BlendMode }
+  | { type: 'layer-visibility'; layer?: LayerSelector; layers?: LayerSelector[]; visible: boolean }
+  | { type: 'layer-lock'; layer?: LayerSelector; layers?: LayerSelector[]; locked: boolean }
+  | { type: 'layer-opacity'; layer?: LayerSelector; layers?: LayerSelector[]; opacity: number }
+  | { type: 'layer-blend'; layer?: LayerSelector; layers?: LayerSelector[]; blendMode: BlendMode }
   | { type: 'layer-move'; layer?: LayerSelector; toIndex: number }
-  | { type: 'layer-duplicate'; layer?: LayerSelector; name?: string }
+  | { type: 'layer-reorder'; layers: LayerSelector[]; toIndex: number }
+  | { type: 'layer-duplicate'; layer?: LayerSelector; layers?: LayerSelector[]; name?: string }
   | { type: 'layer-merge-down'; layer?: LayerSelector }
+  | { type: 'layer-merge'; layers?: LayerSelector[] }
   | { type: 'layer-flatten' }
-  | { type: 'layer-select'; layer: LayerSelector }
+  | {
+      type: 'layer-select';
+      layer?: LayerSelector;
+      layers?: LayerSelector[];
+      mode?: MultiSelectMode;
+      anchorLayer?: LayerSelector;
+    }
   // Frames, Cels & Tags
   | { type: 'frame-add'; durationMs?: number; index?: number; duplicatePrevious?: boolean }
-  | { type: 'frame-duplicate'; frame?: number }
-  | { type: 'frame-remove'; frame?: number }
-  | { type: 'frame-duration'; frame?: number; durationMs: number }
+  | { type: 'frame-duplicate'; frame?: number; frames?: number[] }
+  | { type: 'frame-remove'; frame?: number; frames?: number[] }
+  | { type: 'frame-duration'; frame?: number; frames?: number[]; durationMs: number }
   | { type: 'frame-move'; frame: number; toIndex: number }
-  | { type: 'frame-select'; frame: number }
-  | { type: 'cel-clear'; layer?: LayerSelector; frame?: number }
+  | { type: 'frame-reorder'; frames: number[]; toIndex: number }
+  | {
+      type: 'frame-select';
+      frame?: number;
+      frames?: number[];
+      mode?: MultiSelectMode;
+      anchorFrame?: number;
+    }
+  | {
+      type: 'cel-clear';
+      layer?: LayerSelector;
+      layers?: LayerSelector[];
+      frame?: number;
+      frames?: number[];
+    }
   | {
       type: 'cel-copy';
       fromLayer?: LayerSelector;
@@ -318,6 +351,7 @@ export type Operation =
       toFrame: number;
     }
   | { type: 'cel-unlink'; layer?: LayerSelector; frame?: number }
+  | { type: 'cel-crop-to-canvas'; layer?: LayerSelector; frame?: number }
   | {
       type: 'tag-add';
       name: string;
@@ -362,6 +396,35 @@ export function resolveLayer(doc: PixelDocument, selector?: LayerSelector): Laye
   throw new Error(`Layer not found: "${selector}"`);
 }
 
+export function resolveLayers(
+  doc: PixelDocument,
+  layers?: LayerSelector[],
+  single?: LayerSelector,
+  fallbackToSelected = false,
+): Layer[] {
+  if (layers && layers.length > 0) {
+    const seen = new Set<string>();
+    const out: Layer[] = [];
+    for (const sel of layers) {
+      const l = resolveLayer(doc, sel);
+      if (!seen.has(l.id)) {
+        seen.add(l.id);
+        out.push(l);
+      }
+    }
+    return out;
+  }
+  if (single !== undefined) {
+    return [resolveLayer(doc, single)];
+  }
+  if (fallbackToSelected && doc.selectedLayerIds.length > 0) {
+    const selSet = new Set(doc.selectedLayerIds);
+    const out = doc.layers.filter((l) => selSet.has(l.id));
+    if (out.length > 0) return out;
+  }
+  return [resolveLayer(doc)];
+}
+
 export function resolveFrameIndex(doc: PixelDocument, frame?: number): number {
   const idx = frame === undefined ? doc.activeFrameIndex : frame;
   if (idx < 0 || idx >= doc.frames.length) {
@@ -370,15 +433,68 @@ export function resolveFrameIndex(doc: PixelDocument, frame?: number): number {
   return idx;
 }
 
+export function resolveFrameIndices(
+  doc: PixelDocument,
+  frames?: number[],
+  single?: number,
+  fallbackToSelected = false,
+): number[] {
+  if (frames && frames.length > 0) {
+    const set = new Set<number>();
+    for (const f of frames) {
+      set.add(resolveFrameIndex(doc, f));
+    }
+    return [...set].sort((a, b) => a - b);
+  }
+  if (single !== undefined) {
+    return [resolveFrameIndex(doc, single)];
+  }
+  if (fallbackToSelected && doc.selectedFrameIndices.length > 0) {
+    const valid = doc.selectedFrameIndices.filter((i) => i >= 0 && i < doc.frames.length);
+    if (valid.length > 0) return [...new Set(valid)].sort((a, b) => a - b);
+  }
+  return [resolveFrameIndex(doc)];
+}
+
 /**
- * Gets or creates the mutable RGBA buffer for a given layer & frame.
+ * Pure block-reorder helper: moves items at `selectedIndices` as a contiguous block
+ * before gap `insertBeforeIndex` (0..items.length), preserving relative order of moved items.
+ */
+export function reorderArrayBlock<T>(
+  items: T[],
+  selectedIndices: number[],
+  insertBeforeIndex: number,
+): T[] {
+  const sortedSel = [...new Set(selectedIndices)]
+    .filter((i) => i >= 0 && i < items.length)
+    .sort((a, b) => a - b);
+  if (sortedSel.length === 0) return [...items];
+
+  const selSet = new Set(sortedSel);
+  const clampedGap = Math.max(0, Math.min(items.length, Math.round(insertBeforeIndex)));
+  const moving = sortedSel.map((i) => items[i]);
+  const remaining = items.filter((_, i) => !selSet.has(i));
+  const removedBefore = sortedSel.filter((i) => i < clampedGap).length;
+  const adjustedInsert = Math.max(0, Math.min(remaining.length, clampedGap - removedBefore));
+
+  return [...remaining.slice(0, adjustedInsert), ...moving, ...remaining.slice(adjustedInsert)];
+}
+
+function getLinkedCels(doc: PixelDocument, bufferId: string): CelRef[] {
+  return Object.values(doc.cels).filter((c) => c.bufferId === bufferId);
+}
+
+/**
+ * Gets or creates the mutable CelRef + CelBuffer for a layer & frame,
+ * optionally expanding the buffer to cover `coverRect` (in canvas coords) without clipping off-canvas pixels.
  */
 export function ensureCelBuffer(
   doc: PixelDocument,
   layerId: string,
   frameIndex: number,
   checkLocked = true,
-): Uint8ClampedArray {
+  coverRect?: Rect,
+): { cel: CelRef; buffer: CelBuffer } {
   const layer = doc.layers.find((l) => l.id === layerId);
   if (!layer) throw new Error(`Layer not found: ${layerId}`);
   if (checkLocked && layer.locked) {
@@ -390,47 +506,75 @@ export function ensureCelBuffer(
   const key = celKey(layer.id, frame.id);
   const existing = doc.cels[key];
   if (existing && doc.buffers[existing.bufferId]) {
-    return doc.buffers[existing.bufferId];
+    const buffer = doc.buffers[existing.bufferId];
+    if (coverRect) {
+      expandCelBufferToCover(existing, buffer, coverRect, getLinkedCels(doc, existing.bufferId));
+    }
+    return { cel: existing, buffer };
   }
+
+  const rect = coverRect ?? { x: 0, y: 0, width: doc.width, height: doc.height };
+  const initX = Math.min(0, Math.floor(rect.x));
+  const initY = Math.min(0, Math.floor(rect.y));
+  const initMaxX = Math.max(doc.width, Math.ceil(rect.x + rect.width));
+  const initMaxY = Math.max(doc.height, Math.ceil(rect.y + rect.height));
+
   const bufferId = generateId('buf');
-  const buf = createBuffer(doc.width, doc.height);
-  doc.buffers[bufferId] = buf;
-  doc.cels[key] = { layerId: layer.id, frameId: frame.id, bufferId };
-  return buf;
+  const buffer = createCelBuffer(initMaxX - initX, initMaxY - initY);
+  const cel: CelRef = {
+    layerId: layer.id,
+    frameId: frame.id,
+    bufferId,
+    x: initX,
+    y: initY,
+  };
+  doc.buffers[bufferId] = buffer;
+  doc.cels[key] = cel;
+  return { cel, buffer };
 }
 
+export function getCelEntry(
+  doc: PixelDocument,
+  layerId: string,
+  frameIndex: number,
+): { cel: CelRef; buffer: CelBuffer } | null {
+  const frame = doc.frames[frameIndex];
+  if (!frame) return null;
+  const cel = doc.cels[celKey(layerId, frame.id)];
+  if (!cel) return null;
+  const buffer = doc.buffers[cel.bufferId];
+  if (!buffer) return null;
+  return { cel, buffer };
+}
+
+/**
+ * Convenience accessor returning canvas-clipped RGBA buffer (for backward-compatible reads).
+ */
 export function getCelBuffer(
   doc: PixelDocument,
   layerId: string,
   frameIndex: number,
 ): Uint8ClampedArray | null {
-  const frame = doc.frames[frameIndex];
-  if (!frame) return null;
-  const cel = doc.cels[celKey(layerId, frame.id)];
-  if (!cel) return null;
-  return doc.buffers[cel.bufferId] ?? null;
+  const entry = getCelEntry(doc, layerId, frameIndex);
+  if (!entry) return null;
+  return renderCelToCanvasBuffer(entry.cel, entry.buffer, doc.width, doc.height);
 }
 
-function collectScopedBuffers(
+function collectScopedCelEntries(
   doc: PixelDocument,
   scope: 'cel' | 'layer' | 'all',
   layerSel?: LayerSelector,
   frameSel?: number,
-): Uint8ClampedArray[] {
+): Array<{ cel: CelRef; buffer: CelBuffer }> {
   const uniqueIds = new Set<string>();
-  const out: Uint8ClampedArray[] = [];
+  const out: Array<{ cel: CelRef; buffer: CelBuffer }> = [];
 
   const pushCel = (layerId: string, frameIdx: number) => {
-    const frame = doc.frames[frameIdx];
-    if (!frame) return;
-    const cel = doc.cels[celKey(layerId, frame.id)];
-    if (!cel) return;
-    if (uniqueIds.has(cel.bufferId)) return;
-    const buf = doc.buffers[cel.bufferId];
-    if (buf) {
-      uniqueIds.add(cel.bufferId);
-      out.push(buf);
-    }
+    const entry = getCelEntry(doc, layerId, frameIdx);
+    if (!entry) return;
+    if (uniqueIds.has(entry.cel.bufferId)) return;
+    uniqueIds.add(entry.cel.bufferId);
+    out.push(entry);
   };
 
   if (scope === 'cel') {
@@ -467,29 +611,179 @@ function gcUnusedBuffers(doc: PixelDocument): void {
   }
 }
 
+function normalizeLayerSelection(doc: PixelDocument): void {
+  const valid = new Set(doc.layers.map((l) => l.id));
+  if (!valid.has(doc.activeLayerId)) {
+    doc.activeLayerId = doc.layers[0]?.id ?? '';
+  }
+  const filtered = doc.selectedLayerIds.filter((id) => valid.has(id));
+  if (filtered.length === 0 && doc.activeLayerId) {
+    doc.selectedLayerIds = [doc.activeLayerId];
+  } else {
+    doc.selectedLayerIds = [...new Set(filtered)];
+    if (doc.activeLayerId && !doc.selectedLayerIds.includes(doc.activeLayerId)) {
+      doc.selectedLayerIds.push(doc.activeLayerId);
+    }
+  }
+}
+
+function normalizeFrameSelection(doc: PixelDocument): void {
+  const maxIdx = Math.max(0, doc.frames.length - 1);
+  doc.activeFrameIndex = Math.max(0, Math.min(maxIdx, doc.activeFrameIndex));
+  const filtered = doc.selectedFrameIndices.filter((i) => Number.isInteger(i) && i >= 0 && i <= maxIdx);
+  const set = new Set(filtered.length > 0 ? filtered : [doc.activeFrameIndex]);
+  set.add(doc.activeFrameIndex);
+  doc.selectedFrameIndices = [...set].sort((a, b) => a - b);
+}
+
+function pointsBoundingRect(points: Point[], pad = 0): Rect | undefined {
+  if (points.length === 0) return undefined;
+  let minX = points[0].x;
+  let minY = points[0].y;
+  let maxX = points[0].x;
+  let maxY = points[0].y;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {
+    x: Math.floor(minX - pad),
+    y: Math.floor(minY - pad),
+    width: Math.ceil(maxX - minX + 1 + pad * 2),
+    height: Math.ceil(maxY - minY + 1 + pad * 2),
+  };
+}
+
+function canvasRect(doc: PixelDocument): Rect {
+  return { x: 0, y: 0, width: doc.width, height: doc.height };
+}
+
+function unionRects(a: Rect, b?: Rect): Rect {
+  if (!b) return a;
+  const minX = Math.min(a.x, b.x);
+  const minY = Math.min(a.y, b.y);
+  const maxX = Math.max(a.x + a.width, b.x + b.width);
+  const maxY = Math.max(a.y + a.height, b.y + b.height);
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function mergeLayersInPlace(doc: PixelDocument, targetLayers: Layer[]): Layer {
+  // Sort bottom-to-top according to current doc.layers stack order
+  const idxMap = new Map(doc.layers.map((l, i) => [l.id, i]));
+  const ordered = [...targetLayers].sort((a, b) => (idxMap.get(a.id) ?? 0) - (idxMap.get(b.id) ?? 0));
+  const baseLayer = ordered[0];
+
+  for (let f = 0; f < doc.frames.length; f++) {
+    const frame = doc.frames[f];
+    const contributing: Array<{ layer: Layer; cel: CelRef; buf: CelBuffer }> = [];
+    for (const l of ordered) {
+      const cel = doc.cels[celKey(l.id, frame.id)];
+      const buf = cel ? doc.buffers[cel.bufferId] : undefined;
+      if (cel && buf) {
+        contributing.push({ layer: l, cel, buf });
+      }
+    }
+    if (contributing.length === 0) continue;
+
+    // Preserve full union bounding box (including off-canvas pixels!)
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const item of contributing) {
+      if (item.cel.x < minX) minX = item.cel.x;
+      if (item.cel.y < minY) minY = item.cel.y;
+      if (item.cel.x + item.buf.width > maxX) maxX = item.cel.x + item.buf.width;
+      if (item.cel.y + item.buf.height > maxY) maxY = item.cel.y + item.buf.height;
+    }
+
+    const outW = Math.max(1, maxX - minX);
+    const outH = Math.max(1, maxY - minY);
+    const mergedData = createBuffer(outW, outH);
+
+    for (const item of contributing) {
+      const isBase = item.layer.id === baseLayer.id;
+      blendPositionedBufferOnto(
+        mergedData,
+        minX,
+        minY,
+        outW,
+        outH,
+        item.buf.data,
+        item.cel.x,
+        item.cel.y,
+        item.buf.width,
+        item.buf.height,
+        isBase ? 255 : item.layer.opacity,
+        isBase ? 'normal' : item.layer.blendMode,
+      );
+    }
+
+    const newBufId = generateId('buf');
+    doc.buffers[newBufId] = { width: outW, height: outH, data: mergedData };
+    doc.cels[celKey(baseLayer.id, frame.id)] = {
+      layerId: baseLayer.id,
+      frameId: frame.id,
+      bufferId: newBufId,
+      x: minX,
+      y: minY,
+    };
+  }
+
+  const removeIds = new Set(ordered.slice(1).map((l) => l.id));
+  doc.layers = doc.layers.filter((l) => !removeIds.has(l.id));
+  for (const rid of removeIds) {
+    for (const frame of doc.frames) {
+      delete doc.cels[celKey(rid, frame.id)];
+    }
+  }
+  gcUnusedBuffers(doc);
+  doc.activeLayerId = baseLayer.id;
+  doc.selectedLayerIds = [baseLayer.id];
+  return baseLayer;
+}
+
 export function applyOperation(doc: PixelDocument, op: Operation): OperationResult {
   switch (op.type) {
     case 'set-pixels': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
-      const count = setPixelsBatch(buf, doc.width, doc.height, op.pixels, doc.selection, op.blend ?? false);
+      const cover = unionRects(canvasRect(doc), pointsBoundingRect(op.pixels));
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
+      const count = setPixelsBatch(
+        buffer.data,
+        buffer.width,
+        buffer.height,
+        op.pixels,
+        doc.selection,
+        op.blend ?? false,
+        cel.x,
+        cel.y,
+      );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
 
     case 'stroke': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const pad = Math.ceil((op.brush?.size ?? 1) / 2) + 1;
+      const cover = unionRects(canvasRect(doc), pointsBoundingRect(op.points, pad));
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
       const count = paintStroke(
-        buf,
-        doc.width,
-        doc.height,
+        buffer.data,
+        buffer.width,
+        buffer.height,
         op.points,
         op.color ?? doc.fgColor,
         op.brush,
         doc.selection,
         op.erase ?? false,
+        cel.x,
+        cel.y,
+        doc.width,
+        doc.height,
       );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
@@ -497,11 +791,22 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     case 'line': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const pad = Math.ceil((op.brush?.size ?? 1) / 2) + 1;
+      const cover = unionRects(
+        canvasRect(doc),
+        pointsBoundingRect(
+          [
+            { x: op.x0, y: op.y0 },
+            { x: op.x1, y: op.y1 },
+          ],
+          pad,
+        ),
+      );
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
       const count = paintLine(
-        buf,
-        doc.width,
-        doc.height,
+        buffer.data,
+        buffer.width,
+        buffer.height,
         op.x0,
         op.y0,
         op.x1,
@@ -510,6 +815,10 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         op.brush,
         doc.selection,
         op.erase ?? false,
+        cel.x,
+        cel.y,
+        doc.width,
+        doc.height,
       );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
@@ -517,11 +826,18 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     case 'rect': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const pad = Math.ceil((op.brush?.size ?? 1) / 2) + 1;
+      const cover = unionRects(canvasRect(doc), {
+        x: op.x - pad,
+        y: op.y - pad,
+        width: op.width + pad * 2,
+        height: op.height + pad * 2,
+      });
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
       const count = paintRect(
-        buf,
-        doc.width,
-        doc.height,
+        buffer.data,
+        buffer.width,
+        buffer.height,
         op.x,
         op.y,
         op.width,
@@ -531,6 +847,10 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         op.brush,
         doc.selection,
         op.erase ?? false,
+        cel.x,
+        cel.y,
+        doc.width,
+        doc.height,
       );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
@@ -538,11 +858,18 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     case 'ellipse': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const pad = Math.ceil((op.brush?.size ?? 1) / 2) + 1;
+      const cover = unionRects(canvasRect(doc), {
+        x: op.x - pad,
+        y: op.y - pad,
+        width: op.width + pad * 2,
+        height: op.height + pad * 2,
+      });
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
       const count = paintEllipse(
-        buf,
-        doc.width,
-        doc.height,
+        buffer.data,
+        buffer.width,
+        buffer.height,
         op.x,
         op.y,
         op.width,
@@ -552,6 +879,10 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         op.brush,
         doc.selection,
         op.erase ?? false,
+        cel.x,
+        cel.y,
+        doc.width,
+        doc.height,
       );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
@@ -559,17 +890,21 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     case 'fill': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, canvasRect(doc));
       const count = floodFill(
-        buf,
-        doc.width,
-        doc.height,
+        buffer.data,
+        buffer.width,
+        buffer.height,
         op.x,
         op.y,
         op.color ?? doc.fgColor,
         op.tolerance ?? 0,
         op.contiguous ?? true,
         doc.selection,
+        cel.x,
+        cel.y,
+        doc.width,
+        doc.height,
       );
       return { type: op.type, changed: count > 0, details: { pixelsAffected: count } };
     }
@@ -593,19 +928,38 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     }
 
     case 'clear': {
-      const layer = resolveLayer(doc, op.layer);
-      const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = getCelBuffer(doc, layer.id, frameIdx);
-      if (!buf) return { type: op.type, changed: false };
-      if (layer.locked) throw new Error(`Layer "${layer.name}" is locked`);
-      clearSelectedPixels(buf, doc.width, doc.height, doc.selection);
-      return { type: op.type, changed: true };
+      const targetLayers = resolveLayers(doc, op.layers, op.layer, true);
+      const targetFrames = resolveFrameIndices(doc, op.frames, op.frame, false);
+      let clearedAny = false;
+      for (const layer of targetLayers) {
+        if (layer.locked) continue;
+        for (const fIdx of targetFrames) {
+          const entry = getCelEntry(doc, layer.id, fIdx);
+          if (!entry) continue;
+          clearSelectedPixels(
+            entry.buffer.data,
+            entry.buffer.width,
+            entry.buffer.height,
+            doc.selection,
+            entry.cel.x,
+            entry.cel.y,
+          );
+          clearedAny = true;
+        }
+      }
+      return { type: op.type, changed: clearedAny };
     }
 
     case 'paste-rgba': {
       const layer = resolveLayer(doc, op.layer);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const buf = ensureCelBuffer(doc, layer.id, frameIdx);
+      const cover = unionRects(canvasRect(doc), {
+        x: op.x,
+        y: op.y,
+        width: op.width,
+        height: op.height,
+      });
+      const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, cover);
       const raw = base64ToUint8(op.dataBase64);
       let count = 0;
       for (let sy = 0; sy < op.height; sy++) {
@@ -615,11 +969,11 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
           const a = raw[sIdx + 3];
           if (a === 0) continue;
           blendPixelOver(
-            buf,
-            doc.width,
-            doc.height,
-            op.x + sx,
-            op.y + sy,
+            buffer.data,
+            buffer.width,
+            buffer.height,
+            op.x + sx - cel.x,
+            op.y + sy - cel.y,
             { r: raw[sIdx], g: raw[sIdx + 1], b: raw[sIdx + 2], a },
             false,
           );
@@ -758,91 +1112,162 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
 
     // Color Adjustments
     case 'adjust-hsl': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
-      for (const buf of bufs) {
-        adjustHSLBuffer(buf, doc.width, doc.height, op, doc.selection);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
+      for (const { cel, buffer } of entries) {
+        adjustHSLBuffer(buffer.data, buffer.width, buffer.height, op, doc.selection, cel.x, cel.y);
       }
-      return { type: op.type, changed: bufs.length > 0, details: { buffersAffected: bufs.length } };
+      return { type: op.type, changed: entries.length > 0, details: { buffersAffected: entries.length } };
     }
 
     case 'adjust-bc': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
-      for (const buf of bufs) {
-        adjustBrightnessContrastBuffer(buf, doc.width, doc.height, op, doc.selection);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
+      for (const { cel, buffer } of entries) {
+        adjustBrightnessContrastBuffer(buffer.data, buffer.width, buffer.height, op, doc.selection, cel.x, cel.y);
       }
-      return { type: op.type, changed: bufs.length > 0, details: { buffersAffected: bufs.length } };
+      return { type: op.type, changed: entries.length > 0, details: { buffersAffected: entries.length } };
     }
 
     case 'color-invert': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
-      for (const buf of bufs) {
-        invertBufferColors(buf, doc.width, doc.height, doc.selection);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
+      for (const { cel, buffer } of entries) {
+        invertBufferColors(buffer.data, buffer.width, buffer.height, doc.selection, cel.x, cel.y);
       }
-      return { type: op.type, changed: bufs.length > 0, details: { buffersAffected: bufs.length } };
+      return { type: op.type, changed: entries.length > 0, details: { buffersAffected: entries.length } };
     }
 
     case 'color-grayscale': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
-      for (const buf of bufs) {
-        grayscaleBufferColors(buf, doc.width, doc.height, doc.selection);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
+      for (const { cel, buffer } of entries) {
+        grayscaleBufferColors(buffer.data, buffer.width, buffer.height, doc.selection, cel.x, cel.y);
       }
-      return { type: op.type, changed: bufs.length > 0, details: { buffersAffected: bufs.length } };
+      return { type: op.type, changed: entries.length > 0, details: { buffersAffected: entries.length } };
     }
 
     case 'color-replace': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
       let replaced = 0;
-      for (const buf of bufs) {
+      for (const { cel, buffer } of entries) {
         replaced += replaceBufferColor(
-          buf,
-          doc.width,
-          doc.height,
+          buffer.data,
+          buffer.width,
+          buffer.height,
           op.from,
           op.to,
           op.tolerance ?? 0,
           doc.selection,
+          cel.x,
+          cel.y,
         );
       }
       return { type: op.type, changed: replaced > 0, details: { pixelsReplaced: replaced } };
     }
 
     case 'auto-outline': {
-      const bufs = collectScopedBuffers(doc, op.scope ?? 'cel', op.layer, op.frame);
+      const entries = collectScopedCelEntries(doc, op.scope ?? 'cel', op.layer, op.frame);
+      const mode = op.mode ?? '4-way';
       let total = 0;
-      for (const buf of bufs) {
+      for (const { cel, buffer } of entries) {
+        if (mode !== 'inside') {
+          const b = getBufferBounds(buffer.data, buffer.width, buffer.height);
+          if (b) {
+            expandCelBufferToCover(
+              cel,
+              buffer,
+              {
+                x: cel.x + b.x - 1,
+                y: cel.y + b.y - 1,
+                width: b.width + 2,
+                height: b.height + 2,
+              },
+              getLinkedCels(doc, cel.bufferId),
+            );
+          }
+        }
         total += applyOutlineBuffer(
-          buf,
-          doc.width,
-          doc.height,
+          buffer.data,
+          buffer.width,
+          buffer.height,
           op.color ?? doc.fgColor,
-          op.mode ?? '4-way',
+          mode,
           doc.selection,
+          cel.x,
+          cel.y,
         );
       }
       return { type: op.type, changed: total > 0, details: { pixelsAdded: total } };
     }
 
-    // Transform & Sizing
+    // Transform & Sizing (non-destructive for oversized cels!)
     case 'resize-canvas': {
+      const oldW = doc.width;
+      const oldH = doc.height;
       const newW = Math.max(1, Math.min(2048, Math.round(op.width)));
       const newH = Math.max(1, Math.min(2048, Math.round(op.height)));
       const anchor = op.anchor ?? 'top-left';
-      const fill = op.fill ? parseColor(op.fill) : undefined;
-      for (const [id, buf] of Object.entries(doc.buffers)) {
-        doc.buffers[id] = resizeBufferCanvas(buf, doc.width, doc.height, newW, newH, anchor, fill);
+      const { dx, dy } = computeAnchorOffset(oldW, oldH, newW, newH, anchor);
+
+      // Shift all cel positions without truncating off-canvas pixels!
+      for (const cel of Object.values(doc.cels)) {
+        cel.x += dx;
+        cel.y += dy;
       }
+
+      if (op.fill && doc.layers.length > 0) {
+        const fillCol = parseColor(op.fill);
+        if (fillCol.a > 0) {
+          const baseLayer = doc.layers[0];
+          for (let f = 0; f < doc.frames.length; f++) {
+            const { cel, buffer } = ensureCelBuffer(doc, baseLayer.id, f, false, {
+              x: 0,
+              y: 0,
+              width: newW,
+              height: newH,
+            });
+            for (let cy = 0; cy < newH; cy++) {
+              for (let cx = 0; cx < newW; cx++) {
+                const insideOld = cx >= dx && cx < dx + oldW && cy >= dy && cy < dy + oldH;
+                if (insideOld) continue;
+                const lx = cx - cel.x;
+                const ly = cy - cel.y;
+                const idx = (ly * buffer.width + lx) * 4;
+                if (buffer.data[idx + 3] === 0) {
+                  buffer.data[idx] = fillCol.r;
+                  buffer.data[idx + 1] = fillCol.g;
+                  buffer.data[idx + 2] = fillCol.b;
+                  buffer.data[idx + 3] = fillCol.a;
+                }
+              }
+            }
+          }
+        }
+      }
+
       doc.width = newW;
       doc.height = newH;
       doc.selection = null;
-      return { type: op.type, changed: true, details: { width: newW, height: newH } };
+      return { type: op.type, changed: true, details: { width: newW, height: newH, dx, dy } };
     }
 
     case 'resize-sprite': {
+      const oldW = doc.width;
+      const oldH = doc.height;
       const newW = Math.max(1, Math.min(2048, Math.round(op.width)));
       const newH = Math.max(1, Math.min(2048, Math.round(op.height)));
-      for (const [id, buf] of Object.entries(doc.buffers)) {
-        doc.buffers[id] = resizeBufferNearest(buf, doc.width, doc.height, newW, newH);
+      const scaleX = newW / oldW;
+      const scaleY = newH / oldH;
+
+      for (const buf of Object.values(doc.buffers)) {
+        const bw = Math.max(1, Math.round(buf.width * scaleX));
+        const bh = Math.max(1, Math.round(buf.height * scaleY));
+        buf.data = resizeBufferNearest(buf.data, buf.width, buf.height, bw, bh);
+        buf.width = bw;
+        buf.height = bh;
       }
+      for (const cel of Object.values(doc.cels)) {
+        cel.x = Math.round(cel.x * scaleX);
+        cel.y = Math.round(cel.y * scaleY);
+      }
+
       doc.width = newW;
       doc.height = newH;
       doc.selection = null;
@@ -850,9 +1275,14 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     }
 
     case 'crop': {
-      let rect =
+      const rect =
         op.x !== undefined && op.y !== undefined && op.width !== undefined && op.height !== undefined
-          ? { x: Math.round(op.x), y: Math.round(op.y), width: Math.round(op.width), height: Math.round(op.height) }
+          ? {
+              x: Math.round(op.x),
+              y: Math.round(op.y),
+              width: Math.round(op.width),
+              height: Math.round(op.height),
+            }
           : getSelectionBounds(doc.selection);
       if (!rect) {
         throw new Error('Crop requires explicit rect (x, y, width, height) or an active selection');
@@ -860,8 +1290,10 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       if (rect.width <= 0 || rect.height <= 0) {
         throw new Error('Crop width and height must be positive');
       }
-      for (const [id, buf] of Object.entries(doc.buffers)) {
-        doc.buffers[id] = cropBuffer(buf, doc.width, doc.height, rect);
+      // Non-destructive canvas crop: shift cel origins relative to new canvas origin
+      for (const cel of Object.values(doc.cels)) {
+        cel.x -= rect.x;
+        cel.y -= rect.y;
       }
       doc.width = rect.width;
       doc.height = rect.height;
@@ -874,8 +1306,9 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       let minY = doc.height;
       let maxX = -1;
       let maxY = -1;
-      for (const buf of Object.values(doc.buffers)) {
-        const b = getBufferBounds(buf, doc.width, doc.height);
+      for (let f = 0; f < doc.frames.length; f++) {
+        const comp = compositeFrame(doc, f, { ignoreVisibility: true });
+        const b = getBufferBounds(comp, doc.width, doc.height);
         if (!b) continue;
         if (b.x < minX) minX = b.x;
         if (b.y < minY) minY = b.y;
@@ -886,8 +1319,9 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         return { type: op.type, changed: false, details: { message: 'Canvas is completely empty' } };
       }
       const rect = { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
-      for (const [id, buf] of Object.entries(doc.buffers)) {
-        doc.buffers[id] = cropBuffer(buf, doc.width, doc.height, rect);
+      for (const cel of Object.values(doc.cels)) {
+        cel.x -= rect.x;
+        cel.y -= rect.y;
       }
       doc.width = rect.width;
       doc.height = rect.height;
@@ -898,63 +1332,192 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     case 'flip': {
       const scope = op.scope ?? 'cel';
       if (scope === 'document') {
+        const oldSizes = new Map<string, { w: number; h: number }>();
         for (const [id, buf] of Object.entries(doc.buffers)) {
-          doc.buffers[id] = flipBuffer(buf, doc.width, doc.height, op.direction, null);
+          oldSizes.set(id, { w: buf.width, h: buf.height });
+          buf.data = flipBuffer(buf.data, buf.width, buf.height, op.direction, null);
+        }
+        for (const cel of Object.values(doc.cels)) {
+          const sz = oldSizes.get(cel.bufferId);
+          if (!sz) continue;
+          if (op.direction === 'horizontal') cel.x = doc.width - (cel.x + sz.w);
+          else cel.y = doc.height - (cel.y + sz.h);
         }
         return { type: op.type, changed: true };
       }
+
       const layer = resolveLayer(doc, op.layer);
       if (layer.locked) throw new Error(`Layer "${layer.name}" is locked`);
       const frameIdx = resolveFrameIndex(doc, op.frame);
-      const frame = doc.frames[frameIdx];
-      const cel = doc.cels[celKey(layer.id, frame.id)];
-      if (!cel || !doc.buffers[cel.bufferId]) return { type: op.type, changed: false };
-      doc.buffers[cel.bufferId] = flipBuffer(
-        doc.buffers[cel.bufferId],
-        doc.width,
-        doc.height,
-        op.direction,
-        doc.selection,
-      );
+      const entry = getCelEntry(doc, layer.id, frameIdx);
+      if (!entry) return { type: op.type, changed: false };
+      const { cel, buffer } = entry;
+
+      if (!doc.selection) {
+        buffer.data = flipBuffer(buffer.data, buffer.width, buffer.height, op.direction, null);
+        if (op.direction === 'horizontal') cel.x = doc.width - (cel.x + buffer.width);
+        else cel.y = doc.height - (cel.y + buffer.height);
+        return { type: op.type, changed: true };
+      }
+
+      const selBounds = getSelectionBounds(doc.selection);
+      if (!selBounds) return { type: op.type, changed: false };
+      expandCelBufferToCover(cel, buffer, selBounds, getLinkedCels(doc, cel.bufferId));
+      const srcCopy = cloneBuffer(buffer.data);
+      for (let cy = selBounds.y; cy < selBounds.y + selBounds.height; cy++) {
+        for (let cx = selBounds.x; cx < selBounds.x + selBounds.width; cx++) {
+          if (!isSelected(doc.selection, cx, cy)) continue;
+          const fx =
+            op.direction === 'horizontal'
+              ? selBounds.x + selBounds.width - 1 - (cx - selBounds.x)
+              : cx;
+          const fy =
+            op.direction === 'vertical'
+              ? selBounds.y + selBounds.height - 1 - (cy - selBounds.y)
+              : cy;
+          const sIdx = ((cy - cel.y) * buffer.width + (cx - cel.x)) * 4;
+          const dIdx = ((fy - cel.y) * buffer.width + (fx - cel.x)) * 4;
+          buffer.data[dIdx] = srcCopy[sIdx];
+          buffer.data[dIdx + 1] = srcCopy[sIdx + 1];
+          buffer.data[dIdx + 2] = srcCopy[sIdx + 2];
+          buffer.data[dIdx + 3] = srcCopy[sIdx + 3];
+        }
+      }
       return { type: op.type, changed: true };
     }
 
     case 'rotate': {
-      let newW = doc.width;
-      let newH = doc.height;
+      const oldW = doc.width;
+      const oldH = doc.height;
+      const oldSizes = new Map<string, { w: number; h: number }>();
+
       for (const [id, buf] of Object.entries(doc.buffers)) {
-        const res = rotateBuffer(buf, doc.width, doc.height, op.angle);
-        doc.buffers[id] = res.data;
-        newW = res.width;
-        newH = res.height;
+        oldSizes.set(id, { w: buf.width, h: buf.height });
+        const res = rotateBuffer(buf.data, buf.width, buf.height, op.angle);
+        buf.width = res.width;
+        buf.height = res.height;
+        buf.data = res.data;
       }
-      if (Object.keys(doc.buffers).length === 0 && (op.angle === 90 || op.angle === 270)) {
-        newW = doc.height;
-        newH = doc.width;
+
+      for (const cel of Object.values(doc.cels)) {
+        const sz = oldSizes.get(cel.bufferId);
+        if (!sz) continue;
+        const ox = cel.x;
+        const oy = cel.y;
+        if (op.angle === 90) {
+          cel.x = oldH - (oy + sz.h);
+          cel.y = ox;
+        } else if (op.angle === 270) {
+          cel.x = oy;
+          cel.y = oldW - (ox + sz.w);
+        } else {
+          cel.x = oldW - (ox + sz.w);
+          cel.y = oldH - (oy + sz.h);
+        }
       }
-      doc.width = newW;
-      doc.height = newH;
+
+      if (op.angle === 90 || op.angle === 270) {
+        doc.width = oldH;
+        doc.height = oldW;
+      }
       doc.selection = null;
-      return { type: op.type, changed: true, details: { width: newW, height: newH } };
+      return { type: op.type, changed: true, details: { width: doc.width, height: doc.height } };
     }
 
     case 'shift': {
-      const layer = resolveLayer(doc, op.layer);
-      if (layer.locked) throw new Error(`Layer "${layer.name}" is locked`);
-      const frameIdx = resolveFrameIndex(doc, op.frame);
-      const frame = doc.frames[frameIdx];
-      const cel = doc.cels[celKey(layer.id, frame.id)];
-      if (!cel || !doc.buffers[cel.bufferId]) return { type: op.type, changed: false };
-      doc.buffers[cel.bufferId] = shiftBuffer(
-        doc.buffers[cel.bufferId],
-        doc.width,
-        doc.height,
-        op.dx,
-        op.dy,
-        op.wrap ?? false,
-        doc.selection,
-      );
-      return { type: op.type, changed: true };
+      const ix = Math.round(op.dx);
+      const iy = Math.round(op.dy);
+      if (ix === 0 && iy === 0) return { type: op.type, changed: false };
+
+      const targetLayers = resolveLayers(doc, op.layers, op.layer, true);
+      const targetFrames = resolveFrameIndices(doc, op.frames, op.frame, true);
+
+      let movedCount = 0;
+
+      for (const layer of targetLayers) {
+        if (layer.locked) {
+          if (targetLayers.length === 1) throw new Error(`Layer "${layer.name}" is locked`);
+          continue;
+        }
+        for (const fIdx of targetFrames) {
+          const entry = getCelEntry(doc, layer.id, fIdx);
+          if (!entry) continue;
+          const { cel, buffer } = entry;
+
+          // NON-DESTRUCTIVE MOVE: translate cel origin (x, y) without clipping pixels outside canvas!
+          if (!doc.selection && !op.wrap) {
+            cel.x += ix;
+            cel.y += iy;
+            movedCount++;
+            continue;
+          }
+
+          if (op.wrap && !doc.selection) {
+            // Wrap visible canvas area modulo canvas dimensions
+            const canvasSnap = renderCelToCanvasBuffer(cel, buffer, doc.width, doc.height);
+            const wrapped = shiftBuffer(canvasSnap, doc.width, doc.height, ix, iy, true, null);
+            const newBufId = generateId('buf');
+            doc.buffers[newBufId] = { width: doc.width, height: doc.height, data: wrapped };
+            cel.bufferId = newBufId;
+            cel.x = 0;
+            cel.y = 0;
+            movedCount++;
+            continue;
+          }
+
+          if (doc.selection) {
+            const selBounds = getSelectionBounds(doc.selection);
+            if (!selBounds) continue;
+            // Expand buffer to hold shifted selection even if pushed past canvas boundary!
+            expandCelBufferToCover(
+              cel,
+              buffer,
+              unionRects(selBounds, {
+                x: selBounds.x + ix,
+                y: selBounds.y + iy,
+                width: selBounds.width,
+                height: selBounds.height,
+              }),
+              getLinkedCels(doc, cel.bufferId),
+            );
+            const srcCopy = cloneBuffer(buffer.data);
+            // Clear source selected pixels
+            for (let cy = selBounds.y; cy < selBounds.y + selBounds.height; cy++) {
+              for (let cx = selBounds.x; cx < selBounds.x + selBounds.width; cx++) {
+                if (!isSelected(doc.selection, cx, cy)) continue;
+                const idx = ((cy - cel.y) * buffer.width + (cx - cel.x)) * 4;
+                buffer.data[idx] = 0;
+                buffer.data[idx + 1] = 0;
+                buffer.data[idx + 2] = 0;
+                buffer.data[idx + 3] = 0;
+              }
+            }
+            // Write shifted selected pixels
+            for (let cy = selBounds.y; cy < selBounds.y + selBounds.height; cy++) {
+              for (let cx = selBounds.x; cx < selBounds.x + selBounds.width; cx++) {
+                if (!isSelected(doc.selection, cx, cy)) continue;
+                let tx = cx + ix;
+                let ty = cy + iy;
+                if (op.wrap) {
+                  tx = ((tx % doc.width) + doc.width) % doc.width;
+                  ty = ((ty % doc.height) + doc.height) % doc.height;
+                }
+                const sIdx = ((cy - cel.y) * buffer.width + (cx - cel.x)) * 4;
+                const dIdx = ((ty - cel.y) * buffer.width + (tx - cel.x)) * 4;
+                if (dIdx >= 0 && dIdx + 3 < buffer.data.length) {
+                  buffer.data[dIdx] = srcCopy[sIdx];
+                  buffer.data[dIdx + 1] = srcCopy[sIdx + 1];
+                  buffer.data[dIdx + 2] = srcCopy[sIdx + 2];
+                  buffer.data[dIdx + 3] = srcCopy[sIdx + 3];
+                }
+              }
+            }
+            movedCount++;
+          }
+        }
+      }
+      gcUnusedBuffers(doc);
+      return { type: op.type, changed: movedCount > 0, details: { celsMoved: movedCount, dx: ix, dy: iy } };
     }
 
     // Layers
@@ -975,24 +1538,34 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         doc.layers.push(newLayer);
       }
       doc.activeLayerId = id;
+      doc.selectedLayerIds = [id];
       return { type: op.type, changed: true, details: { layer: newLayer } };
     }
 
     case 'layer-remove': {
-      if (doc.layers.length <= 1) {
-        throw new Error('Cannot remove the last remaining layer');
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      if (doc.layers.length - targets.length < 1) {
+        throw new Error('Cannot remove all layers; at least one layer must remain');
       }
-      const layer = resolveLayer(doc, op.layer);
-      const idx = doc.layers.findIndex((l) => l.id === layer.id);
-      doc.layers.splice(idx, 1);
-      for (const frame of doc.frames) {
-        delete doc.cels[celKey(layer.id, frame.id)];
+      const removeIds = new Set(targets.map((l) => l.id));
+      const firstRemovedIdx = doc.layers.findIndex((l) => removeIds.has(l.id));
+      doc.layers = doc.layers.filter((l) => !removeIds.has(l.id));
+      for (const lid of removeIds) {
+        for (const frame of doc.frames) {
+          delete doc.cels[celKey(lid, frame.id)];
+        }
       }
       gcUnusedBuffers(doc);
-      if (doc.activeLayerId === layer.id) {
-        doc.activeLayerId = doc.layers[Math.max(0, idx - 1)].id;
+      if (removeIds.has(doc.activeLayerId)) {
+        const nextIdx = Math.max(0, Math.min(doc.layers.length - 1, firstRemovedIdx - 1));
+        doc.activeLayerId = doc.layers[nextIdx].id;
       }
-      return { type: op.type, changed: true, details: { removedLayerId: layer.id } };
+      normalizeLayerSelection(doc);
+      return {
+        type: op.type,
+        changed: true,
+        details: { removedLayerIds: [...removeIds], removedLayerId: targets[0].id },
+      };
     }
 
     case 'layer-rename': {
@@ -1002,27 +1575,44 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
     }
 
     case 'layer-visibility': {
-      const layer = resolveLayer(doc, op.layer);
-      layer.visible = op.visible;
-      return { type: op.type, changed: true, details: { layerId: layer.id, visible: layer.visible } };
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      for (const l of targets) l.visible = op.visible;
+      return {
+        type: op.type,
+        changed: targets.length > 0,
+        details: { layerIds: targets.map((l) => l.id), visible: op.visible },
+      };
     }
 
     case 'layer-lock': {
-      const layer = resolveLayer(doc, op.layer);
-      layer.locked = op.locked;
-      return { type: op.type, changed: true, details: { layerId: layer.id, locked: layer.locked } };
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      for (const l of targets) l.locked = op.locked;
+      return {
+        type: op.type,
+        changed: targets.length > 0,
+        details: { layerIds: targets.map((l) => l.id), locked: op.locked },
+      };
     }
 
     case 'layer-opacity': {
-      const layer = resolveLayer(doc, op.layer);
-      layer.opacity = Math.max(0, Math.min(255, Math.round(op.opacity)));
-      return { type: op.type, changed: true, details: { layerId: layer.id, opacity: layer.opacity } };
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      const val = Math.max(0, Math.min(255, Math.round(op.opacity)));
+      for (const l of targets) l.opacity = val;
+      return {
+        type: op.type,
+        changed: targets.length > 0,
+        details: { layerIds: targets.map((l) => l.id), opacity: val },
+      };
     }
 
     case 'layer-blend': {
-      const layer = resolveLayer(doc, op.layer);
-      layer.blendMode = op.blendMode;
-      return { type: op.type, changed: true, details: { layerId: layer.id, blendMode: layer.blendMode } };
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      for (const l of targets) l.blendMode = op.blendMode;
+      return {
+        type: op.type,
+        changed: targets.length > 0,
+        details: { layerIds: targets.map((l) => l.id), blendMode: op.blendMode },
+      };
     }
 
     case 'layer-move': {
@@ -1035,29 +1625,63 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       return { type: op.type, changed: true, details: { layerId: layer.id, fromIdx, toIdx } };
     }
 
-    case 'layer-duplicate': {
-      const src = resolveLayer(doc, op.layer);
-      const idx = doc.layers.findIndex((l) => l.id === src.id);
-      const newLayer: Layer = {
-        ...src,
-        id: generateId('layer'),
-        name: op.name ?? `${src.name} Copy`,
+    case 'layer-reorder': {
+      const targets = resolveLayers(doc, op.layers, undefined, true);
+      const targetIds = new Set(targets.map((l) => l.id));
+      const indices = doc.layers
+        .map((l, idx) => (targetIds.has(l.id) ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (indices.length === 0) return { type: op.type, changed: false };
+
+      const beforeOrder = doc.layers.map((l) => l.id).join(',');
+      doc.layers = reorderArrayBlock(doc.layers, indices, op.toIndex);
+      const afterOrder = doc.layers.map((l) => l.id).join(',');
+      return {
+        type: op.type,
+        changed: beforeOrder !== afterOrder,
+        details: { movedLayerIds: targets.map((l) => l.id), order: doc.layers.map((l) => l.name) },
       };
-      doc.layers.splice(idx + 1, 0, newLayer);
-      for (const frame of doc.frames) {
-        const srcCel = doc.cels[celKey(src.id, frame.id)];
-        if (srcCel && doc.buffers[srcCel.bufferId]) {
-          const newBufId = generateId('buf');
-          doc.buffers[newBufId] = cloneBuffer(doc.buffers[srcCel.bufferId]);
-          doc.cels[celKey(newLayer.id, frame.id)] = {
-            layerId: newLayer.id,
-            frameId: frame.id,
-            bufferId: newBufId,
-          };
+    }
+
+    case 'layer-duplicate': {
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      const idxMap = new Map(doc.layers.map((l, i) => [l.id, i]));
+      const ordered = [...targets].sort((a, b) => (idxMap.get(a.id) ?? 0) - (idxMap.get(b.id) ?? 0));
+      const highestIdx = idxMap.get(ordered[ordered.length - 1].id) ?? doc.layers.length - 1;
+      const created: Layer[] = [];
+
+      let insertPos = highestIdx + 1;
+      for (const src of ordered) {
+        const newLayer: Layer = {
+          ...src,
+          id: generateId('layer'),
+          name: ordered.length === 1 && op.name ? op.name : `${src.name} Copy`,
+        };
+        doc.layers.splice(insertPos++, 0, newLayer);
+        for (const frame of doc.frames) {
+          const srcCel = doc.cels[celKey(src.id, frame.id)];
+          const srcBuf = srcCel ? doc.buffers[srcCel.bufferId] : undefined;
+          if (srcCel && srcBuf) {
+            const newBufId = generateId('buf');
+            doc.buffers[newBufId] = cloneCelBuffer(srcBuf);
+            doc.cels[celKey(newLayer.id, frame.id)] = {
+              layerId: newLayer.id,
+              frameId: frame.id,
+              bufferId: newBufId,
+              x: srcCel.x,
+              y: srcCel.y,
+            };
+          }
         }
+        created.push(newLayer);
       }
-      doc.activeLayerId = newLayer.id;
-      return { type: op.type, changed: true, details: { layer: newLayer } };
+      doc.activeLayerId = created[created.length - 1].id;
+      doc.selectedLayerIds = created.map((l) => l.id);
+      return {
+        type: op.type,
+        changed: created.length > 0,
+        details: { layer: created[0], layers: created },
+      };
     }
 
     case 'layer-merge-down': {
@@ -1067,31 +1691,21 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         throw new Error('Cannot merge down the bottom-most layer');
       }
       const lower = doc.layers[upperIdx - 1];
-      for (let f = 0; f < doc.frames.length; f++) {
-        const frame = doc.frames[f];
-        const upCel = doc.cels[celKey(upper.id, frame.id)];
-        const upBuf = upCel ? doc.buffers[upCel.bufferId] : undefined;
-        if (!upBuf) continue;
-        const lowCel = doc.cels[celKey(lower.id, frame.id)];
-        const lowBuf = lowCel && doc.buffers[lowCel.bufferId]
-          ? cloneBuffer(doc.buffers[lowCel.bufferId])
-          : createBuffer(doc.width, doc.height);
-        blendBufferOnto(lowBuf, upBuf, upper.opacity, upper.blendMode);
-        const newBufId = generateId('buf');
-        doc.buffers[newBufId] = lowBuf;
-        doc.cels[celKey(lower.id, frame.id)] = {
-          layerId: lower.id,
-          frameId: frame.id,
-          bufferId: newBufId,
-        };
+      const merged = mergeLayersInPlace(doc, [lower, upper]);
+      return { type: op.type, changed: true, details: { mergedIntoLayerId: merged.id } };
+    }
+
+    case 'layer-merge': {
+      const targets = resolveLayers(doc, op.layers, undefined, true);
+      if (targets.length < 2) {
+        throw new Error('Merging layers requires at least 2 layers');
       }
-      doc.layers.splice(upperIdx, 1);
-      for (const frame of doc.frames) {
-        delete doc.cels[celKey(upper.id, frame.id)];
-      }
-      gcUnusedBuffers(doc);
-      doc.activeLayerId = lower.id;
-      return { type: op.type, changed: true, details: { mergedIntoLayerId: lower.id } };
+      const merged = mergeLayersInPlace(doc, targets);
+      return {
+        type: op.type,
+        changed: true,
+        details: { mergedIntoLayerId: merged.id, mergedCount: targets.length },
+      };
     }
 
     case 'layer-flatten': {
@@ -1109,11 +1723,13 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
         const comp = compositeFrame(doc, f);
         if (!isBufferEmpty(comp)) {
           const bufId = generateId('buf');
-          newBuffers[bufId] = comp;
+          newBuffers[bufId] = { width: doc.width, height: doc.height, data: comp };
           newCels[celKey(flatLayer.id, doc.frames[f].id)] = {
             layerId: flatLayer.id,
             frameId: doc.frames[f].id,
             bufferId: bufId,
+            x: 0,
+            y: 0,
           };
         }
       }
@@ -1121,13 +1737,53 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       doc.cels = newCels;
       doc.buffers = newBuffers;
       doc.activeLayerId = flatLayer.id;
+      doc.selectedLayerIds = [flatLayer.id];
       return { type: op.type, changed: true, details: { layerId: flatLayer.id } };
     }
 
     case 'layer-select': {
-      const layer = resolveLayer(doc, op.layer);
-      doc.activeLayerId = layer.id;
-      return { type: op.type, changed: true, details: { activeLayerId: layer.id } };
+      const mode: MultiSelectMode = op.mode ?? 'replace';
+      const targets = resolveLayers(doc, op.layers, op.layer, false);
+      const primary = targets[targets.length - 1];
+
+      if (mode === 'replace') {
+        doc.selectedLayerIds = targets.map((l) => l.id);
+        doc.activeLayerId = primary.id;
+      } else if (mode === 'add') {
+        const set = new Set(doc.selectedLayerIds);
+        for (const l of targets) set.add(l.id);
+        doc.selectedLayerIds = doc.layers.filter((l) => set.has(l.id)).map((l) => l.id);
+        doc.activeLayerId = primary.id;
+      } else if (mode === 'toggle') {
+        const set = new Set(doc.selectedLayerIds);
+        for (const l of targets) {
+          if (set.has(l.id)) {
+            if (set.size > 1) set.delete(l.id);
+          } else {
+            set.add(l.id);
+          }
+        }
+        doc.selectedLayerIds = doc.layers.filter((l) => set.has(l.id)).map((l) => l.id);
+        if (set.has(primary.id)) {
+          doc.activeLayerId = primary.id;
+        } else if (!set.has(doc.activeLayerId)) {
+          doc.activeLayerId = doc.selectedLayerIds[doc.selectedLayerIds.length - 1];
+        }
+      } else if (mode === 'range') {
+        const anchor = op.anchorLayer !== undefined ? resolveLayer(doc, op.anchorLayer) : resolveLayer(doc);
+        const aIdx = doc.layers.findIndex((l) => l.id === anchor.id);
+        const bIdx = doc.layers.findIndex((l) => l.id === primary.id);
+        const lo = Math.min(aIdx, bIdx);
+        const hi = Math.max(aIdx, bIdx);
+        doc.selectedLayerIds = doc.layers.slice(lo, hi + 1).map((l) => l.id);
+        doc.activeLayerId = primary.id;
+      }
+      normalizeLayerSelection(doc);
+      return {
+        type: op.type,
+        changed: true,
+        details: { activeLayerId: doc.activeLayerId, selectedLayerIds: [...doc.selectedLayerIds] },
+      };
     }
 
     // Animation: Frames, Cels & Tags
@@ -1146,57 +1802,80 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       if (op.duplicatePrevious && prevFrame) {
         for (const layer of doc.layers) {
           const prevCel = doc.cels[celKey(layer.id, prevFrame.id)];
-          if (prevCel && doc.buffers[prevCel.bufferId]) {
+          const prevBuf = prevCel ? doc.buffers[prevCel.bufferId] : undefined;
+          if (prevCel && prevBuf) {
             const newBufId = generateId('buf');
-            doc.buffers[newBufId] = cloneBuffer(doc.buffers[prevCel.bufferId]);
+            doc.buffers[newBufId] = cloneCelBuffer(prevBuf);
             doc.cels[celKey(layer.id, newFrame.id)] = {
               layerId: layer.id,
               frameId: newFrame.id,
               bufferId: newBufId,
+              x: prevCel.x,
+              y: prevCel.y,
             };
           }
         }
       }
       doc.activeFrameIndex = insertAt;
+      doc.selectedFrameIndices = [insertAt];
       return { type: op.type, changed: true, details: { frameIndex: insertAt, frame: newFrame } };
     }
 
     case 'frame-duplicate': {
-      const srcIdx = resolveFrameIndex(doc, op.frame);
-      const srcFrame = doc.frames[srcIdx];
-      const newFrame = {
-        id: generateId('frame'),
-        durationMs: srcFrame.durationMs,
-      };
-      const insertAt = srcIdx + 1;
-      doc.frames.splice(insertAt, 0, newFrame);
-      for (const layer of doc.layers) {
-        const srcCel = doc.cels[celKey(layer.id, srcFrame.id)];
-        if (srcCel && doc.buffers[srcCel.bufferId]) {
-          const newBufId = generateId('buf');
-          doc.buffers[newBufId] = cloneBuffer(doc.buffers[srcCel.bufferId]);
-          doc.cels[celKey(layer.id, newFrame.id)] = {
-            layerId: layer.id,
-            frameId: newFrame.id,
-            bufferId: newBufId,
-          };
+      const srcIndices = resolveFrameIndices(doc, op.frames, op.frame, false);
+      const insertStart = srcIndices[srcIndices.length - 1] + 1;
+      const newIndices: number[] = [];
+      let offset = 0;
+
+      for (const srcIdx of srcIndices) {
+        const srcFrame = doc.frames[srcIdx];
+        const newFrame = {
+          id: generateId('frame'),
+          durationMs: srcFrame.durationMs,
+        };
+        const at = insertStart + offset++;
+        doc.frames.splice(at, 0, newFrame);
+        for (const layer of doc.layers) {
+          const srcCel = doc.cels[celKey(layer.id, srcFrame.id)];
+          const srcBuf = srcCel ? doc.buffers[srcCel.bufferId] : undefined;
+          if (srcCel && srcBuf) {
+            const newBufId = generateId('buf');
+            doc.buffers[newBufId] = cloneCelBuffer(srcBuf);
+            doc.cels[celKey(layer.id, newFrame.id)] = {
+              layerId: layer.id,
+              frameId: newFrame.id,
+              bufferId: newBufId,
+              x: srcCel.x,
+              y: srcCel.y,
+            };
+          }
         }
+        newIndices.push(at);
       }
-      doc.activeFrameIndex = insertAt;
-      return { type: op.type, changed: true, details: { frameIndex: insertAt, frame: newFrame } };
+
+      doc.activeFrameIndex = newIndices[0];
+      doc.selectedFrameIndices = newIndices;
+      return {
+        type: op.type,
+        changed: newIndices.length > 0,
+        details: { frameIndex: newIndices[0], frameIndices: newIndices },
+      };
     }
 
     case 'frame-remove': {
-      if (doc.frames.length <= 1) {
-        throw new Error('Cannot remove the last remaining frame');
+      const removeIndices = resolveFrameIndices(doc, op.frames, op.frame, false);
+      if (doc.frames.length - removeIndices.length < 1) {
+        throw new Error('Cannot remove all frames; at least one frame must remain');
       }
-      const idx = resolveFrameIndex(doc, op.frame);
-      const [removed] = doc.frames.splice(idx, 1);
-      for (const layer of doc.layers) {
-        delete doc.cels[celKey(layer.id, removed.id)];
+      const removeSet = new Set(removeIndices);
+      const removedFrames = doc.frames.filter((_, i) => removeSet.has(i));
+      doc.frames = doc.frames.filter((_, i) => !removeSet.has(i));
+      for (const rf of removedFrames) {
+        for (const layer of doc.layers) {
+          delete doc.cels[celKey(layer.id, rf.id)];
+        }
       }
       gcUnusedBuffers(doc);
-      // Adjust tags
       doc.tags = doc.tags
         .map((t) => ({
           ...t,
@@ -1204,17 +1883,26 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
           to: Math.min(t.to, doc.frames.length - 1),
         }))
         .filter((t) => t.from <= t.to);
-      doc.activeFrameIndex = Math.min(doc.activeFrameIndex, doc.frames.length - 1);
-      return { type: op.type, changed: true, details: { removedFrameIndex: idx } };
-    }
 
-    case 'frame-duration': {
-      const idx = resolveFrameIndex(doc, op.frame);
-      doc.frames[idx].durationMs = Math.max(10, Math.round(op.durationMs));
+      doc.activeFrameIndex = Math.min(removeIndices[0], doc.frames.length - 1);
+      doc.selectedFrameIndices = [doc.activeFrameIndex];
       return {
         type: op.type,
         changed: true,
-        details: { frameIndex: idx, durationMs: doc.frames[idx].durationMs },
+        details: { removedFrameIndex: removeIndices[0], removedFrameIndices: removeIndices },
+      };
+    }
+
+    case 'frame-duration': {
+      const targets = resolveFrameIndices(doc, op.frames, op.frame, false);
+      const ms = Math.max(10, Math.round(op.durationMs));
+      for (const idx of targets) {
+        doc.frames[idx].durationMs = ms;
+      }
+      return {
+        type: op.type,
+        changed: targets.length > 0,
+        details: { frameIndex: targets[0], frameIndices: targets, durationMs: ms },
       };
     }
 
@@ -1225,22 +1913,102 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       const [moved] = doc.frames.splice(fromIdx, 1);
       doc.frames.splice(toIdx, 0, moved);
       doc.activeFrameIndex = toIdx;
+      doc.selectedFrameIndices = [toIdx];
       return { type: op.type, changed: true, details: { fromIdx, toIdx } };
     }
 
+    case 'frame-reorder': {
+      const indices = resolveFrameIndices(doc, op.frames, undefined, true);
+      if (indices.length === 0) return { type: op.type, changed: false };
+
+      const activeId = doc.frames[doc.activeFrameIndex]?.id;
+      const selectedIds = new Set(indices.map((i) => doc.frames[i].id));
+      const beforeOrder = doc.frames.map((f) => f.id).join(',');
+      doc.frames = reorderArrayBlock(doc.frames, indices, op.toIndex);
+      const afterOrder = doc.frames.map((f) => f.id).join(',');
+
+      const newSelected = doc.frames
+        .map((f, i) => (selectedIds.has(f.id) ? i : -1))
+        .filter((i) => i >= 0);
+      const newActive = doc.frames.findIndex((f) => f.id === activeId);
+      doc.activeFrameIndex = newActive >= 0 ? newActive : newSelected[0] ?? 0;
+      doc.selectedFrameIndices = newSelected.length > 0 ? newSelected : [doc.activeFrameIndex];
+      normalizeFrameSelection(doc);
+
+      return {
+        type: op.type,
+        changed: beforeOrder !== afterOrder,
+        details: {
+          activeFrameIndex: doc.activeFrameIndex,
+          selectedFrameIndices: [...doc.selectedFrameIndices],
+        },
+      };
+    }
+
     case 'frame-select': {
-      const idx = resolveFrameIndex(doc, op.frame);
-      doc.activeFrameIndex = idx;
-      return { type: op.type, changed: true, details: { activeFrameIndex: idx } };
+      const mode: MultiSelectMode = op.mode ?? 'replace';
+      const targets = resolveFrameIndices(doc, op.frames, op.frame, false);
+      const primary = targets[targets.length - 1];
+
+      if (mode === 'replace') {
+        doc.selectedFrameIndices = targets;
+        doc.activeFrameIndex = primary;
+      } else if (mode === 'add') {
+        const set = new Set([...doc.selectedFrameIndices, ...targets]);
+        doc.selectedFrameIndices = [...set].sort((a, b) => a - b);
+        doc.activeFrameIndex = primary;
+      } else if (mode === 'toggle') {
+        const set = new Set(doc.selectedFrameIndices);
+        for (const f of targets) {
+          if (set.has(f)) {
+            if (set.size > 1) set.delete(f);
+          } else {
+            set.add(f);
+          }
+        }
+        doc.selectedFrameIndices = [...set].sort((a, b) => a - b);
+        if (set.has(primary)) {
+          doc.activeFrameIndex = primary;
+        } else if (!set.has(doc.activeFrameIndex)) {
+          doc.activeFrameIndex = doc.selectedFrameIndices[doc.selectedFrameIndices.length - 1];
+        }
+      } else if (mode === 'range') {
+        const anchor = op.anchorFrame !== undefined ? resolveFrameIndex(doc, op.anchorFrame) : doc.activeFrameIndex;
+        const lo = Math.min(anchor, primary);
+        const hi = Math.max(anchor, primary);
+        const range: number[] = [];
+        for (let i = lo; i <= hi; i++) range.push(i);
+        doc.selectedFrameIndices = range;
+        doc.activeFrameIndex = primary;
+      }
+      normalizeFrameSelection(doc);
+      return {
+        type: op.type,
+        changed: true,
+        details: {
+          activeFrameIndex: doc.activeFrameIndex,
+          selectedFrameIndices: [...doc.selectedFrameIndices],
+        },
+      };
     }
 
     case 'cel-clear': {
-      const layer = resolveLayer(doc, op.layer);
-      if (layer.locked) throw new Error(`Layer "${layer.name}" is locked`);
-      const frameIdx = resolveFrameIndex(doc, op.frame);
-      const key = celKey(layer.id, doc.frames[frameIdx].id);
-      const existed = Boolean(doc.cels[key]);
-      delete doc.cels[key];
+      const targetLayers = resolveLayers(doc, op.layers, op.layer, false);
+      const targetFrames = resolveFrameIndices(doc, op.frames, op.frame, false);
+      let existed = false;
+      for (const layer of targetLayers) {
+        if (layer.locked) {
+          if (targetLayers.length === 1) throw new Error(`Layer "${layer.name}" is locked`);
+          continue;
+        }
+        for (const fIdx of targetFrames) {
+          const key = celKey(layer.id, doc.frames[fIdx].id);
+          if (doc.cels[key]) {
+            delete doc.cels[key];
+            existed = true;
+          }
+        }
+      }
       gcUnusedBuffers(doc);
       return { type: op.type, changed: existed };
     }
@@ -1252,16 +2020,19 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       const fromIdx = resolveFrameIndex(doc, op.fromFrame);
       const toIdx = resolveFrameIndex(doc, op.toFrame);
       const srcCel = doc.cels[celKey(fromLayer.id, doc.frames[fromIdx].id)];
+      const srcBuf = srcCel ? doc.buffers[srcCel.bufferId] : undefined;
       const dstKey = celKey(toLayer.id, doc.frames[toIdx].id);
-      if (!srcCel || !doc.buffers[srcCel.bufferId]) {
+      if (!srcCel || !srcBuf) {
         delete doc.cels[dstKey];
       } else {
         const newBufId = generateId('buf');
-        doc.buffers[newBufId] = cloneBuffer(doc.buffers[srcCel.bufferId]);
+        doc.buffers[newBufId] = cloneCelBuffer(srcBuf);
         doc.cels[dstKey] = {
           layerId: toLayer.id,
           frameId: doc.frames[toIdx].id,
           bufferId: newBufId,
+          x: srcCel.x,
+          y: srcCel.y,
         };
       }
       gcUnusedBuffers(doc);
@@ -1274,12 +2045,13 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       if (toLayer.locked) throw new Error(`Layer "${toLayer.name}" is locked`);
       const fromIdx = resolveFrameIndex(doc, op.fromFrame);
       const toIdx = resolveFrameIndex(doc, op.toFrame);
-      ensureCelBuffer(doc, fromLayer.id, fromIdx, false);
-      const srcCel = doc.cels[celKey(fromLayer.id, doc.frames[fromIdx].id)]!;
+      const { cel: srcCel } = ensureCelBuffer(doc, fromLayer.id, fromIdx, false);
       doc.cels[celKey(toLayer.id, doc.frames[toIdx].id)] = {
         layerId: toLayer.id,
         frameId: doc.frames[toIdx].id,
         bufferId: srcCel.bufferId,
+        x: srcCel.x,
+        y: srcCel.y,
       };
       gcUnusedBuffers(doc);
       return { type: op.type, changed: true, details: { sharedBufferId: srcCel.bufferId } };
@@ -1290,11 +2062,28 @@ export function applyOperation(doc: PixelDocument, op: Operation): OperationResu
       const frameIdx = resolveFrameIndex(doc, op.frame);
       const key = celKey(layer.id, doc.frames[frameIdx].id);
       const cel = doc.cels[key];
-      if (!cel || !doc.buffers[cel.bufferId]) return { type: op.type, changed: false };
+      const buf = cel ? doc.buffers[cel.bufferId] : undefined;
+      if (!cel || !buf) return { type: op.type, changed: false };
       const newBufId = generateId('buf');
-      doc.buffers[newBufId] = cloneBuffer(doc.buffers[cel.bufferId]);
+      doc.buffers[newBufId] = cloneCelBuffer(buf);
       doc.cels[key] = { ...cel, bufferId: newBufId };
       return { type: op.type, changed: true, details: { bufferId: newBufId } };
+    }
+
+    case 'cel-crop-to-canvas': {
+      const layer = resolveLayer(doc, op.layer);
+      if (layer.locked) throw new Error(`Layer "${layer.name}" is locked`);
+      const frameIdx = resolveFrameIndex(doc, op.frame);
+      const entry = getCelEntry(doc, layer.id, frameIdx);
+      if (!entry) return { type: op.type, changed: false };
+      const cropped = renderCelToCanvasBuffer(entry.cel, entry.buffer, doc.width, doc.height);
+      const newBufId = generateId('buf');
+      doc.buffers[newBufId] = { width: doc.width, height: doc.height, data: cropped };
+      entry.cel.bufferId = newBufId;
+      entry.cel.x = 0;
+      entry.cel.y = 0;
+      gcUnusedBuffers(doc);
+      return { type: op.type, changed: true };
     }
 
     case 'tag-add': {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { FlipHorizontal2, FlipVertical2, Grid3x3, Layers2 } from 'lucide-react';
-import type { BrushShape, SelectionMode } from '../../core/index.js';
+import { getCelEntry, type BrushShape, type SelectionMode } from '../../core/index.js';
 import type { EditorStore } from '../state/useEditorStore.js';
 
 interface Props {
@@ -184,30 +184,91 @@ export const ToolOptionsBar: React.FC<Props> = ({ store }) => {
         </>
       )}
 
-      {isMove && (
-        <div className="opt-group">
-          <button
-            className={store.moveWrap ? 'active' : ''}
-            onClick={() => store.setMoveWrap((v) => !v)}
-            title="Wrap pixels around edges when shifting (tile mode)"
-          >
-            Wrap Edges
-          </button>
-          <span className="opt-label">Nudge:</span>
-          <button onClick={() => store.dispatch({ type: 'shift', dx: -1, dy: 0, wrap: store.moveWrap })}>
-            ←
-          </button>
-          <button onClick={() => store.dispatch({ type: 'shift', dx: 1, dy: 0, wrap: store.moveWrap })}>
-            →
-          </button>
-          <button onClick={() => store.dispatch({ type: 'shift', dx: 0, dy: -1, wrap: store.moveWrap })}>
-            ↑
-          </button>
-          <button onClick={() => store.dispatch({ type: 'shift', dx: 0, dy: 1, wrap: store.moveWrap })}>
-            ↓
-          </button>
-        </div>
-      )}
+      {isMove && (() => {
+        const activeCel = getCelEntry(store.doc, store.doc.activeLayerId, store.doc.activeFrameIndex);
+        return (
+          <div className="opt-group">
+            <button
+              className={store.moveWrap ? 'active' : ''}
+              onClick={() => store.setMoveWrap((v) => !v)}
+              title="Wrap pixels around edges when shifting (tile mode)"
+            >
+              Wrap Edges
+            </button>
+            <span className="opt-label">Nudge:</span>
+            <button
+              onClick={() =>
+                store.dispatch({
+                  type: 'shift',
+                  dx: -1,
+                  dy: 0,
+                  wrap: store.moveWrap,
+                  layers: store.doc.selectedLayerIds,
+                  frames: store.doc.selectedFrameIndices,
+                })
+              }
+            >
+              ←
+            </button>
+            <button
+              onClick={() =>
+                store.dispatch({
+                  type: 'shift',
+                  dx: 1,
+                  dy: 0,
+                  wrap: store.moveWrap,
+                  layers: store.doc.selectedLayerIds,
+                  frames: store.doc.selectedFrameIndices,
+                })
+              }
+            >
+              →
+            </button>
+            <button
+              onClick={() =>
+                store.dispatch({
+                  type: 'shift',
+                  dx: 0,
+                  dy: -1,
+                  wrap: store.moveWrap,
+                  layers: store.doc.selectedLayerIds,
+                  frames: store.doc.selectedFrameIndices,
+                })
+              }
+            >
+              ↑
+            </button>
+            <button
+              onClick={() =>
+                store.dispatch({
+                  type: 'shift',
+                  dx: 0,
+                  dy: 1,
+                  wrap: store.moveWrap,
+                  layers: store.doc.selectedLayerIds,
+                  frames: store.doc.selectedFrameIndices,
+                })
+              }
+            >
+              ↓
+            </button>
+            {activeCel && (
+              <>
+                <div className="opt-sep" />
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Cel ({activeCel.cel.x}, {activeCel.cel.y}) {activeCel.buffer.width}×{activeCel.buffer.height}
+                </span>
+                <button
+                  title="Discard pixels outside canvas bounds on active cel"
+                  onClick={() => store.dispatch({ type: 'cel-crop-to-canvas' })}
+                >
+                  Trim to Canvas
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {tool === 'eyedropper' && (
         <div className="opt-group">

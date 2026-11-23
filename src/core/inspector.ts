@@ -8,12 +8,24 @@ import { resolveFrameIndex, resolveLayer, type LayerSelector } from './operation
 const ASCII_SYMBOLS =
   '#0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz@$%&*+=?!~^:;-';
 
+export interface CelBoundsInfo {
+  frameIndex: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  contentBounds: Rect | null; // in canvas coordinates
+  extendsOutsideCanvas: boolean;
+}
+
 export interface DocumentInfoSummary {
   name: string;
   width: number;
   height: number;
   activeLayerId: string;
+  selectedLayerIds: string[];
   activeFrameIndex: number;
+  selectedFrameIndices: number[];
   fgColor: string;
   bgColor: string;
   selectionBounds: Rect | null;
@@ -28,6 +40,7 @@ export interface DocumentInfoSummary {
     opacity: number;
     blendMode: string;
     populatedFrames: number[];
+    cels: CelBoundsInfo[];
   }>;
   frames: Array<{
     index: number;
@@ -43,7 +56,9 @@ export function inspectDocumentInfo(doc: PixelDocument): DocumentInfoSummary {
     width: doc.width,
     height: doc.height,
     activeLayerId: doc.activeLayerId,
+    selectedLayerIds: [...doc.selectedLayerIds],
     activeFrameIndex: doc.activeFrameIndex,
+    selectedFrameIndices: [...doc.selectedFrameIndices],
     fgColor: doc.fgColor,
     bgColor: doc.bgColor,
     selectionBounds: getSelectionBounds(doc.selection),
@@ -51,10 +66,36 @@ export function inspectDocumentInfo(doc: PixelDocument): DocumentInfoSummary {
     palette: [...doc.palette],
     layers: doc.layers.map((layer, index) => {
       const populatedFrames: number[] = [];
+      const cels: CelBoundsInfo[] = [];
       for (let f = 0; f < doc.frames.length; f++) {
         const cel = doc.cels[celKey(layer.id, doc.frames[f].id)];
-        if (cel && doc.buffers[cel.bufferId] && !isBufferEmpty(doc.buffers[cel.bufferId])) {
+        const buf = cel ? doc.buffers[cel.bufferId] : undefined;
+        if (cel && buf && !isBufferEmpty(buf.data)) {
           populatedFrames.push(f);
+          const localBounds = getBufferBounds(buf.data, buf.width, buf.height);
+          const contentBounds = localBounds
+            ? {
+                x: cel.x + localBounds.x,
+                y: cel.y + localBounds.y,
+                width: localBounds.width,
+                height: localBounds.height,
+              }
+            : null;
+          const extendsOutsideCanvas = contentBounds
+            ? contentBounds.x < 0 ||
+              contentBounds.y < 0 ||
+              contentBounds.x + contentBounds.width > doc.width ||
+              contentBounds.y + contentBounds.height > doc.height
+            : false;
+          cels.push({
+            frameIndex: f,
+            x: cel.x,
+            y: cel.y,
+            width: buf.width,
+            height: buf.height,
+            contentBounds,
+            extendsOutsideCanvas,
+          });
         }
       }
       return {
@@ -66,6 +107,7 @@ export function inspectDocumentInfo(doc: PixelDocument): DocumentInfoSummary {
         opacity: layer.opacity,
         blendMode: layer.blendMode,
         populatedFrames,
+        cels,
       };
     }),
     frames: doc.frames.map((f, index) => ({
@@ -106,8 +148,14 @@ export function inspectFrameCanvas(
     ? {
         x: Math.max(0, Math.floor(options.region.x)),
         y: Math.max(0, Math.floor(options.region.y)),
-        width: Math.max(1, Math.min(doc.width - Math.max(0, Math.floor(options.region.x)), Math.floor(options.region.width))),
-        height: Math.max(1, Math.min(doc.height - Math.max(0, Math.floor(options.region.y)), Math.floor(options.region.height))),
+        width: Math.max(
+          1,
+          Math.min(doc.width - Math.max(0, Math.floor(options.region.x)), Math.floor(options.region.width)),
+        ),
+        height: Math.max(
+          1,
+          Math.min(doc.height - Math.max(0, Math.floor(options.region.y)), Math.floor(options.region.height)),
+        ),
       }
     : { x: 0, y: 0, width: doc.width, height: doc.height };
 
@@ -173,7 +221,6 @@ export function inspectFrameCanvas(
       lines.push(`${String(region.y + i).padStart(3, ' ')} | ${ansiLines[i]}`);
     }
   } else {
-    // Column ruler tens & ones
     if (region.width <= 128) {
       let ones = '    ';
       for (let x = 0; x < region.width; x++) {

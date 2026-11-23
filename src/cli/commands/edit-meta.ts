@@ -2,13 +2,20 @@ import type { Command } from 'commander';
 import {
   applyOperation,
   BLEND_MODES,
+  getBufferBounds,
+  getCelEntry,
   PALETTE_PRESETS,
+  resolveFrameIndex,
+  resolveLayer,
   type BlendMode,
+  type MultiSelectMode,
   type TagDirection,
 } from '../../core/index.js';
 import {
   loadDocumentFile,
   parseBoolFlag,
+  parseCsvList,
+  parseFrameList,
   parseOptionalInt,
   printOutput,
   saveDocumentFile,
@@ -234,21 +241,24 @@ export function registerColorPaletteLayerAnimationCommands(
     });
 
   // LAYER
-  const layer = program.command('layer').description('Manage layers, opacity, visibility, and blend modes');
+  const layer = program
+    .command('layer')
+    .description('Manage layers, multi-selection, block reorder, opacity, visibility, and blend modes');
 
   layer
     .command('list <file>')
-    .description('List all layers from bottom (0) to top')
+    .description('List all layers from bottom (0) to top (* active, + multi-selected)')
     .action((file: string) => {
       const doc = loadDocumentFile(file);
+      const selSet = new Set(doc.selectedLayerIds);
       printOutput(
         isJson(),
-        { activeLayerId: doc.activeLayerId, layers: doc.layers },
+        { activeLayerId: doc.activeLayerId, selectedLayerIds: doc.selectedLayerIds, layers: doc.layers },
         doc.layers
-          .map(
-            (l, i) =>
-              `${l.id === doc.activeLayerId ? '*' : ' '} [${i}] ${l.name} (${l.id}) vis=${l.visible} lock=${l.locked} opacity=${l.opacity} blend=${l.blendMode}`,
-          )
+          .map((l, i) => {
+            const mark = l.id === doc.activeLayerId ? '*' : selSet.has(l.id) ? '+' : ' ';
+            return `${mark} [${i}] ${l.name} (${l.id}) vis=${l.visible} lock=${l.locked} opacity=${l.opacity} blend=${l.blendMode}`;
+          })
           .join('\n'),
       );
     });
@@ -275,12 +285,15 @@ export function registerColorPaletteLayerAnimationCommands(
 
   layer
     .command('remove <file> [selector]')
-    .description('Remove a layer (defaults to active layer)')
-    .action((file: string, selector?: string) => {
+    .description('Remove one or more layers (supports --layers csv or --selected)')
+    .option('--layers <csv>', 'Comma-separated layer selectors')
+    .option('--selected', 'Remove all currently selected layers')
+    .action((file: string, selector: string | undefined, opts: { layers?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'layer-remove', layer: selector });
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, { type: 'layer-remove', layer: selector, layers: layersArg });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Removed layer ${String(res.details?.removedLayerId)}`);
+      printOutput(isJson(), res, `Removed layer(s): ${JSON.stringify(res.details?.removedLayerIds)}`);
     });
 
   layer
@@ -296,24 +309,30 @@ export function registerColorPaletteLayerAnimationCommands(
 
   layer
     .command('visibility <file> <state>')
-    .description('Show/hide a layer (on|off)')
+    .description('Show/hide layer(s) (on|off)')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, state: string, opts: { layer?: string }) => {
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--selected', 'Apply to all currently selected layers')
+    .action((file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
       const visible = parseBoolFlag(state);
-      const res = applyOperation(doc, { type: 'layer-visibility', layer: opts.layer, visible });
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, { type: 'layer-visibility', layer: opts.layer, layers: layersArg, visible });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer visibility = ${visible}`);
     });
 
   layer
     .command('lock <file> <state>')
-    .description('Lock/unlock a layer (on|off)')
+    .description('Lock/unlock layer(s) (on|off)')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, state: string, opts: { layer?: string }) => {
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--selected', 'Apply to all currently selected layers')
+    .action((file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
       const locked = parseBoolFlag(state);
-      const res = applyOperation(doc, { type: 'layer-lock', layer: opts.layer, locked });
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, { type: 'layer-lock', layer: opts.layer, layers: layersArg, locked });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer lock = ${locked}`);
     });
@@ -322,9 +341,17 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('opacity <file> <value>')
     .description('Set layer opacity (0..255)')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, value: string, opts: { layer?: string }) => {
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--selected', 'Apply to all currently selected layers')
+    .action((file: string, value: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'layer-opacity', layer: opts.layer, opacity: Number(value) });
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, {
+        type: 'layer-opacity',
+        layer: opts.layer,
+        layers: layersArg,
+        opacity: Number(value),
+      });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer opacity = ${value}`);
     });
@@ -333,19 +360,27 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('blend <file> <mode>')
     .description(`Set layer blend mode (${BLEND_MODES.join('|')})`)
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, mode: string, opts: { layer?: string }) => {
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--selected', 'Apply to all currently selected layers')
+    .action((file: string, mode: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
       if (!BLEND_MODES.includes(mode as BlendMode)) {
         throw new Error(`Invalid blend mode "${mode}". Allowed: ${BLEND_MODES.join(', ')}`);
       }
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'layer-blend', layer: opts.layer, blendMode: mode as BlendMode });
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, {
+        type: 'layer-blend',
+        layer: opts.layer,
+        layers: layersArg,
+        blendMode: mode as BlendMode,
+      });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer blendMode = ${mode}`);
     });
 
   layer
     .command('move <file> <toIndex>')
-    .description('Move layer to stack index (0 = bottom)')
+    .description('Move a single layer to stack index (0 = bottom)')
     .option('--layer <selector>', 'Target layer')
     .action((file: string, toIndex: string, opts: { layer?: string }) => {
       const doc = loadDocumentFile(file);
@@ -355,26 +390,66 @@ export function registerColorPaletteLayerAnimationCommands(
     });
 
   layer
-    .command('duplicate <file>')
-    .description('Duplicate a layer and all of its cels')
-    .option('--layer <selector>', 'Target layer')
-    .option('--name <name>', 'Name for duplicated layer')
-    .action((file: string, opts: { layer?: string; name?: string }) => {
+    .command('reorder <file> <toIndex>')
+    .description('Move one or more layers as a block before stack gap index (0..layerCount)')
+    .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
+    .action((file: string, toIndex: string, opts: { layers?: string }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'layer-duplicate', layer: opts.layer, name: opts.name });
+      const layersArg = parseCsvList(opts.layers) ?? doc.selectedLayerIds;
+      const res = applyOperation(doc, {
+        type: 'layer-reorder',
+        layers: layersArg,
+        toIndex: Number(toIndex),
+      });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Duplicated layer`);
+      printOutput(
+        isJson(),
+        res,
+        `Reordered layers -> [${(res.details?.order as string[] | undefined)?.join(', ') ?? ''}]`,
+      );
+    });
+
+  layer
+    .command('duplicate <file>')
+    .description('Duplicate layer(s) and all cels')
+    .option('--layer <selector>', 'Target layer')
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--selected', 'Duplicate all currently selected layers')
+    .option('--name <name>', 'Name for duplicated layer (single layer only)')
+    .action((file: string, opts: { layer?: string; layers?: string; selected?: boolean; name?: string }) => {
+      const doc = loadDocumentFile(file);
+      const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+      const res = applyOperation(doc, {
+        type: 'layer-duplicate',
+        layer: opts.layer,
+        layers: layersArg,
+        name: opts.name,
+      });
+      saveDocumentFile(file, doc);
+      printOutput(isJson(), res, 'Duplicated layer(s)');
     });
 
   layer
     .command('merge-down <file>')
-    .description('Merge layer into the layer immediately below it')
+    .description('Merge layer into the layer immediately below it (preserves off-canvas bounds)')
     .option('--layer <selector>', 'Target layer')
     .action((file: string, opts: { layer?: string }) => {
       const doc = loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'layer-merge-down', layer: opts.layer });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Merged layer down');
+    });
+
+  layer
+    .command('merge <file>')
+    .description('Merge multiple specified or selected layers into one (preserves off-canvas bounds)')
+    .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
+    .action((file: string, opts: { layers?: string }) => {
+      const doc = loadDocumentFile(file);
+      const layersArg = parseCsvList(opts.layers) ?? doc.selectedLayerIds;
+      const res = applyOperation(doc, { type: 'layer-merge', layers: layersArg });
+      saveDocumentFile(file, doc);
+      printOutput(isJson(), res, `Merged ${String(res.details?.mergedCount ?? 0)} layer(s)`);
     });
 
   layer
@@ -388,28 +463,55 @@ export function registerColorPaletteLayerAnimationCommands(
     });
 
   layer
-    .command('select <file> <selector>')
-    .description('Set active layer (by id, name, or index)')
-    .action((file: string, selector: string) => {
-      const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'layer-select', layer: selector });
-      saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Active layer = ${doc.activeLayerId}`);
-    });
+    .command('select <file> <selectors...>')
+    .description('Select one or more layers (supports --mode replace|add|toggle|range)')
+    .option('--mode <replace|add|toggle|range>', 'Selection mode', 'replace')
+    .option('--anchor <selector>', 'Range anchor layer for --mode range')
+    .action(
+      (
+        file: string,
+        selectors: string[],
+        opts: { mode: MultiSelectMode; anchor?: string },
+      ) => {
+        const doc = loadDocumentFile(file);
+        const res = applyOperation(doc, {
+          type: 'layer-select',
+          layers: selectors,
+          mode: opts.mode,
+          anchorLayer: opts.anchor,
+        });
+        saveDocumentFile(file, doc);
+        printOutput(
+          isJson(),
+          res,
+          `Selected ${doc.selectedLayerIds.length} layer(s), active=${doc.activeLayerId}`,
+        );
+      },
+    );
 
   // FRAME
-  const frame = program.command('frame').description('Manage animation frames and timing');
+  const frame = program
+    .command('frame')
+    .description('Manage animation frames, multi-selection, block reorder, and timing');
 
   frame
     .command('list <file>')
-    .description('List all frames and durations')
+    .description('List all frames and durations (* active, + multi-selected)')
     .action((file: string) => {
       const doc = loadDocumentFile(file);
+      const selSet = new Set(doc.selectedFrameIndices);
       printOutput(
         isJson(),
-        { activeFrameIndex: doc.activeFrameIndex, frames: doc.frames },
+        {
+          activeFrameIndex: doc.activeFrameIndex,
+          selectedFrameIndices: doc.selectedFrameIndices,
+          frames: doc.frames,
+        },
         doc.frames
-          .map((f, i) => `${i === doc.activeFrameIndex ? '*' : ' '} [${i}] ${f.id} duration=${f.durationMs}ms`)
+          .map((f, i) => {
+            const mark = i === doc.activeFrameIndex ? '*' : selSet.has(i) ? '+' : ' ';
+            return `${mark} [${i}] ${f.id} duration=${f.durationMs}ms`;
+          })
           .join('\n'),
       );
     });
@@ -434,44 +536,62 @@ export function registerColorPaletteLayerAnimationCommands(
 
   frame
     .command('duplicate <file>')
-    .description('Duplicate an existing frame')
-    .option('--frame <n>', 'Source frame index')
-    .action((file: string, opts: { frame?: string }) => {
+    .description('Duplicate frame(s)')
+    .option('--frame <n>', 'Single source frame index')
+    .option('--frames <csv>', 'Comma-separated/range frame indices e.g. "0,2" or "0-2"')
+    .option('--selected', 'Duplicate all currently selected frames')
+    .action((file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'frame-duplicate', frame: parseOptionalInt(opts.frame) });
+      const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
+      const res = applyOperation(doc, {
+        type: 'frame-duplicate',
+        frame: parseOptionalInt(opts.frame),
+        frames: framesArg,
+      });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Duplicated frame -> #${String(res.details?.frameIndex)}`);
+      printOutput(isJson(), res, `Duplicated frame(s) -> ${JSON.stringify(res.details?.frameIndices)}`);
     });
 
   frame
     .command('remove <file>')
-    .description('Remove a frame')
-    .option('--frame <n>', 'Frame index to remove')
-    .action((file: string, opts: { frame?: string }) => {
+    .description('Remove frame(s)')
+    .option('--frame <n>', 'Single frame index')
+    .option('--frames <csv>', 'Comma-separated/range frame indices')
+    .option('--selected', 'Remove all currently selected frames')
+    .action((file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'frame-remove', frame: parseOptionalInt(opts.frame) });
+      const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
+      const res = applyOperation(doc, {
+        type: 'frame-remove',
+        frame: parseOptionalInt(opts.frame),
+        frames: framesArg,
+      });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Removed frame #${String(res.details?.removedFrameIndex)}`);
+      printOutput(isJson(), res, `Removed frame(s): ${JSON.stringify(res.details?.removedFrameIndices)}`);
     });
 
   frame
     .command('duration <file> <ms>')
-    .description('Set frame duration in milliseconds')
-    .option('--frame <n>', 'Frame index')
-    .action((file: string, ms: string, opts: { frame?: string }) => {
+    .description('Set frame duration in milliseconds (single or multiple frames)')
+    .option('--frame <n>', 'Single frame index')
+    .option('--frames <csv>', 'Comma-separated/range frame indices')
+    .option('--selected', 'Apply to all currently selected frames')
+    .action((file: string, ms: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
       const doc = loadDocumentFile(file);
+      const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
       const res = applyOperation(doc, {
         type: 'frame-duration',
         frame: parseOptionalInt(opts.frame),
+        frames: framesArg,
         durationMs: Number(ms),
       });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Set frame duration = ${ms}ms`);
+      printOutput(isJson(), res, `Set duration=${ms}ms on frame(s) ${JSON.stringify(res.details?.frameIndices)}`);
     });
 
   frame
     .command('move <file> <from> <to>')
-    .description('Reorder a frame')
+    .description('Move a single frame to index')
     .action((file: string, from: string, to: string) => {
       const doc = loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'frame-move', frame: Number(from), toIndex: Number(to) });
@@ -480,37 +600,133 @@ export function registerColorPaletteLayerAnimationCommands(
     });
 
   frame
-    .command('select <file> <index>')
-    .description('Set active frame index')
-    .action((file: string, index: string) => {
+    .command('reorder <file> <toIndex>')
+    .description('Move one or more frames as a block before gap index (0..frameCount)')
+    .option('--frames <csv>', 'Comma-separated/range frame indices (defaults to selected frames)')
+    .action((file: string, toIndex: string, opts: { frames?: string }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, { type: 'frame-select', frame: Number(index) });
+      const framesArg = parseFrameList(opts.frames) ?? doc.selectedFrameIndices;
+      const res = applyOperation(doc, {
+        type: 'frame-reorder',
+        frames: framesArg,
+        toIndex: Number(toIndex),
+      });
       saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Active frame = ${doc.activeFrameIndex}`);
+      printOutput(
+        isJson(),
+        res,
+        `Reordered frames -> active=${doc.activeFrameIndex}, selected=[${doc.selectedFrameIndices.join(',')}]`,
+      );
     });
 
+  frame
+    .command('select <file> <indices...>')
+    .description('Select one or more frames (supports --mode replace|add|toggle|range)')
+    .option('--mode <replace|add|toggle|range>', 'Selection mode', 'replace')
+    .option('--anchor <n>', 'Range anchor frame for --mode range')
+    .action(
+      (
+        file: string,
+        indices: string[],
+        opts: { mode: MultiSelectMode; anchor?: string },
+      ) => {
+        const doc = loadDocumentFile(file);
+        const parsed = parseFrameList(indices.join(',')) ?? [];
+        const res = applyOperation(doc, {
+          type: 'frame-select',
+          frames: parsed,
+          mode: opts.mode,
+          anchorFrame: parseOptionalInt(opts.anchor),
+        });
+        saveDocumentFile(file, doc);
+        printOutput(
+          isJson(),
+          res,
+          `Selected frames=[${doc.selectedFrameIndices.join(',')}], active=${doc.activeFrameIndex}`,
+        );
+      },
+    );
+
   // CEL
-  const cel = program.command('cel').description('Operate on layer x frame cels (copy, link, unlink, clear)');
+  const cel = program.command('cel').description('Operate on layer x frame cels (info, copy, link, unlink, clear, crop-canvas)');
 
   cel
-    .command('clear <file>')
-    .description('Remove cel content for a layer & frame')
+    .command('info <file>')
+    .description('Inspect cel position (x,y), full buffer dimensions, and off-canvas extent')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame')
     .action((file: string, opts: { layer?: string; frame?: string }) => {
       const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, {
-        type: 'cel-clear',
-        layer: opts.layer,
-        frame: parseOptionalInt(opts.frame),
-      });
-      saveDocumentFile(file, doc);
-      printOutput(isJson(), res, 'Cleared cel');
+      const l = resolveLayer(doc, opts.layer);
+      const fIdx = resolveFrameIndex(doc, parseOptionalInt(opts.frame));
+      const entry = getCelEntry(doc, l.id, fIdx);
+      if (!entry) {
+        printOutput(isJson(), { empty: true, layer: l.name, frame: fIdx }, `Cel (${l.name}, frame ${fIdx}) is empty`);
+        return;
+      }
+      const localBounds = getBufferBounds(entry.buffer.data, entry.buffer.width, entry.buffer.height);
+      const contentBounds = localBounds
+        ? {
+            x: entry.cel.x + localBounds.x,
+            y: entry.cel.y + localBounds.y,
+            width: localBounds.width,
+            height: localBounds.height,
+          }
+        : null;
+      const extendsOutsideCanvas = contentBounds
+        ? contentBounds.x < 0 ||
+          contentBounds.y < 0 ||
+          contentBounds.x + contentBounds.width > doc.width ||
+          contentBounds.y + contentBounds.height > doc.height
+        : false;
+      const info = {
+        layer: l.name,
+        frame: fIdx,
+        x: entry.cel.x,
+        y: entry.cel.y,
+        width: entry.buffer.width,
+        height: entry.buffer.height,
+        contentBounds,
+        extendsOutsideCanvas,
+      };
+      printOutput(
+        isJson(),
+        { cel: info },
+        `Cel (${l.name}, F${fIdx}): pos=(${info.x},${info.y}) buf=${info.width}x${info.height} content=${JSON.stringify(contentBounds)} offCanvas=${extendsOutsideCanvas}`,
+      );
     });
 
   cel
+    .command('clear <file>')
+    .description('Remove cel content for target layer(s) & frame(s)')
+    .option('--layer <selector>', 'Target layer')
+    .option('--layers <csv>', 'Comma-separated target layers')
+    .option('--frame <n>', 'Target frame')
+    .option('--frames <csv>', 'Comma-separated/range target frames')
+    .option('--selected', 'Clear all currently selected layer x frame cels')
+    .action(
+      (
+        file: string,
+        opts: { layer?: string; layers?: string; frame?: string; frames?: string; selected?: boolean },
+      ) => {
+        const doc = loadDocumentFile(file);
+        const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
+        const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
+        const res = applyOperation(doc, {
+          type: 'cel-clear',
+          layer: opts.layer,
+          layers: layersArg,
+          frame: parseOptionalInt(opts.frame),
+          frames: framesArg,
+        });
+        saveDocumentFile(file, doc);
+        printOutput(isJson(), res, 'Cleared cel(s)');
+      },
+    );
+
+  cel
     .command('copy <file>')
-    .description('Copy pixel data from one cel to another')
+    .description('Copy pixel data and position from one cel to another')
     .requiredOption('--from-frame <n>', 'Source frame index')
     .requiredOption('--to-frame <n>', 'Destination frame index')
     .option('--from-layer <selector>', 'Source layer')
@@ -562,6 +778,22 @@ export function registerColorPaletteLayerAnimationCommands(
       });
       saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Unlinked cel');
+    });
+
+  cel
+    .command('crop-canvas <file>')
+    .description('Explicitly discard off-canvas pixels on a cel, cropping its buffer to canvas bounds')
+    .option('--layer <selector>', 'Target layer')
+    .option('--frame <n>', 'Target frame')
+    .action((file: string, opts: { layer?: string; frame?: string }) => {
+      const doc = loadDocumentFile(file);
+      const res = applyOperation(doc, {
+        type: 'cel-crop-to-canvas',
+        layer: opts.layer,
+        frame: parseOptionalInt(opts.frame),
+      });
+      saveDocumentFile(file, doc);
+      printOutput(isJson(), res, 'Cropped cel buffer to canvas bounds');
     });
 
   // TAG

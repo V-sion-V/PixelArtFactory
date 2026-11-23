@@ -1,12 +1,12 @@
 import type { PixelDocument, Rect } from './types.js';
 import { getPalettePreset } from './color.js';
-import { cloneBuffer, uint8ToBase64 } from './pixel-buffer.js';
+import { cloneCelBuffer, uint8ToBase64 } from './pixel-buffer.js';
 import { cloneSelectionMask, extractSelectedBuffer } from './selection.js';
 import {
   applyOperation,
   applyOperations,
   generateId,
-  getCelBuffer,
+  getCelEntry,
   resolveLayer,
   type Operation,
   type OperationResult,
@@ -56,7 +56,9 @@ export function createDocument(options: CreateDocumentOptions = {}): PixelDocume
     palette,
     tags: [],
     activeLayerId: layerId,
+    selectedLayerIds: [layerId],
     activeFrameIndex: 0,
+    selectedFrameIndices: [0],
     fgColor: palette[0] ?? '#ffffff',
     bgColor: palette[palette.length - 1] ?? '#000000',
     selection: null,
@@ -64,9 +66,9 @@ export function createDocument(options: CreateDocumentOptions = {}): PixelDocume
 }
 
 export function cloneDocument(doc: PixelDocument): PixelDocument {
-  const buffers: Record<string, Uint8ClampedArray> = {};
+  const buffers: PixelDocument['buffers'] = {};
   for (const [id, buf] of Object.entries(doc.buffers)) {
-    buffers[id] = cloneBuffer(buf);
+    buffers[id] = cloneCelBuffer(buf);
   }
   const cels: PixelDocument['cels'] = {};
   for (const [k, v] of Object.entries(doc.cels)) {
@@ -80,6 +82,8 @@ export function cloneDocument(doc: PixelDocument): PixelDocument {
     buffers,
     palette: [...doc.palette],
     tags: doc.tags.map((t) => ({ ...t })),
+    selectedLayerIds: [...doc.selectedLayerIds],
+    selectedFrameIndices: [...doc.selectedFrameIndices],
     selection: cloneSelectionMask(doc.selection),
   };
 }
@@ -125,10 +129,6 @@ export class DocumentManager {
     this.redoStack = [];
   }
 
-  /**
-   * Call before a multi-step interactive gesture (e.g., mouse drag stroke).
-   * Pair with `commitTransaction()` on pointer-up.
-   */
   public beginTransaction(): void {
     if (!this.pendingUndoSnapshot) {
       this.pendingUndoSnapshot = cloneDocument(this.doc);
@@ -195,9 +195,16 @@ export class DocumentManager {
 
   public copySelection(): ClipboardData | null {
     const layer = resolveLayer(this.doc);
-    const buf = getCelBuffer(this.doc, layer.id, this.doc.activeFrameIndex);
-    if (!buf) return null;
-    const extracted = extractSelectedBuffer(buf, this.doc.width, this.doc.height, this.doc.selection);
+    const entry = getCelEntry(this.doc, layer.id, this.doc.activeFrameIndex);
+    if (!entry) return null;
+    const extracted = extractSelectedBuffer(
+      entry.buffer.data,
+      entry.buffer.width,
+      entry.buffer.height,
+      this.doc.selection,
+      entry.cel.x,
+      entry.cel.y,
+    );
     if (!extracted) return null;
     this.clipboard = extracted;
     return extracted;
@@ -220,7 +227,13 @@ export class DocumentManager {
       y: py,
       width: this.clipboard.rect.width,
       height: this.clipboard.rect.height,
-      dataBase64: uint8ToBase64(new Uint8Array(this.clipboard.data.buffer, this.clipboard.data.byteOffset, this.clipboard.data.byteLength)),
+      dataBase64: uint8ToBase64(
+        new Uint8Array(
+          this.clipboard.data.buffer,
+          this.clipboard.data.byteOffset,
+          this.clipboard.data.byteLength,
+        ),
+      ),
     });
   }
 }

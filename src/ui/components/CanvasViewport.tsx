@@ -5,6 +5,8 @@ import {
   createBuffer,
   expandSymmetry,
   getBrushOffsets,
+  getBufferBounds,
+  getCelEntry,
   getPixel,
   paintEllipse,
   paintLine,
@@ -107,7 +109,6 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
     [getSpriteOrigin, zoom],
   );
 
-  // Constrain shape end point when Shift is held
   const getConstrainedEnd = (start: Point, curr: Point, shift: boolean, shapeTool: string): Point => {
     if (!shift) return curr;
     const dx = curr.x - start.x;
@@ -161,9 +162,26 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
       }
     }
 
+    const drag = dragRef.current;
+
+    // Live Move Tool offset overrides (smooth non-destructive dragging across & outside canvas!)
+    let layerOffsetOverrides: Record<string, { dx: number; dy: number }> | undefined;
+    if (drag && drag.kind === 'move' && !doc.selection && !store.moveWrap) {
+      const dx = drag.currPixel.x - drag.startPixel.x;
+      const dy = drag.currPixel.y - drag.startPixel.y;
+      if (dx !== 0 || dy !== 0) {
+        layerOffsetOverrides = {};
+        for (const lid of doc.selectedLayerIds) {
+          const l = doc.layers.find((layer) => layer.id === lid);
+          if (l && !l.locked) {
+            layerOffsetOverrides[lid] = { dx, dy };
+          }
+        }
+      }
+    }
+
     // Build live preview overlay if actively dragging a drawing tool
     let overlayBuffer: Uint8ClampedArray | undefined;
-    const drag = dragRef.current;
     if (drag && (drag.kind === 'stroke' || drag.kind === 'shape')) {
       const activeColor = drag.button === 2 ? doc.bgColor : doc.fgColor;
       const isErase = tool === 'eraser';
@@ -173,21 +191,59 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
           paintStroke(overlayBuffer, doc.width, doc.height, drag.points, activeColor, brush, doc.selection, false);
         } else if (tool === 'line') {
           const end = getConstrainedEnd(drag.startPixel, drag.currPixel, drag.shiftKey, 'line');
-          paintLine(overlayBuffer, doc.width, doc.height, drag.startPixel.x, drag.startPixel.y, end.x, end.y, activeColor, brush, doc.selection, false);
+          paintLine(
+            overlayBuffer,
+            doc.width,
+            doc.height,
+            drag.startPixel.x,
+            drag.startPixel.y,
+            end.x,
+            end.y,
+            activeColor,
+            brush,
+            doc.selection,
+            false,
+          );
         } else if (tool === 'rect') {
           const end = getConstrainedEnd(drag.startPixel, drag.currPixel, drag.shiftKey, 'rect');
           const x = Math.min(drag.startPixel.x, end.x);
           const y = Math.min(drag.startPixel.y, end.y);
           const w = Math.abs(end.x - drag.startPixel.x) + 1;
           const h = Math.abs(end.y - drag.startPixel.y) + 1;
-          paintRect(overlayBuffer, doc.width, doc.height, x, y, w, h, activeColor, store.shapeFilled, brush, doc.selection, false);
+          paintRect(
+            overlayBuffer,
+            doc.width,
+            doc.height,
+            x,
+            y,
+            w,
+            h,
+            activeColor,
+            store.shapeFilled,
+            brush,
+            doc.selection,
+            false,
+          );
         } else if (tool === 'ellipse') {
           const end = getConstrainedEnd(drag.startPixel, drag.currPixel, drag.shiftKey, 'ellipse');
           const x = Math.min(drag.startPixel.x, end.x);
           const y = Math.min(drag.startPixel.y, end.y);
           const w = Math.abs(end.x - drag.startPixel.x) + 1;
           const h = Math.abs(end.y - drag.startPixel.y) + 1;
-          paintEllipse(overlayBuffer, doc.width, doc.height, x, y, w, h, activeColor, store.shapeFilled, brush, doc.selection, false);
+          paintEllipse(
+            overlayBuffer,
+            doc.width,
+            doc.height,
+            x,
+            y,
+            w,
+            h,
+            activeColor,
+            store.shapeFilled,
+            brush,
+            doc.selection,
+            false,
+          );
         }
       }
     }
@@ -207,13 +263,13 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
       }
     }
 
-    // Composite frame
+    // Composite frame (clipped cleanly to canvas viewport!)
     const composited = compositeFrame(doc, doc.activeFrameIndex, {
       overlayLayerId: overlayBuffer ? doc.activeLayerId : undefined,
       overlayBuffer,
+      layerOffsetOverrides,
     });
 
-    // If live eraser preview, visualize erased points
     if (drag && drag.kind === 'stroke' && tool === 'eraser') {
       paintStroke(composited, doc.width, doc.height, drag.points, '#00000000', brush, doc.selection, true);
     }
@@ -277,6 +333,33 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
     ctx.strokeStyle = '#586182';
     ctx.lineWidth = 1;
     ctx.strokeRect(ox - 0.5, oy - 0.5, spriteW + 1, spriteH + 1);
+
+    // Non-destructive cel content bounds indicator (visible outside canvas when Move tool active or cel extends off-canvas!)
+    for (const lid of doc.selectedLayerIds) {
+      const entry = getCelEntry(doc, lid, doc.activeFrameIndex);
+      if (!entry) continue;
+      const lb = getBufferBounds(entry.buffer.data, entry.buffer.width, entry.buffer.height);
+      if (!lb) continue;
+      const delta = layerOffsetOverrides?.[lid] ?? { dx: 0, dy: 0 };
+      const bx = entry.cel.x + lb.x + delta.dx;
+      const by = entry.cel.y + lb.y + delta.dy;
+      const extendsOff =
+        bx < 0 || by < 0 || bx + lb.width > doc.width || by + lb.height > doc.height;
+      if (tool === 'move' || extendsOff) {
+        ctx.save();
+        ctx.strokeStyle =
+          lid === doc.activeLayerId ? 'rgba(254, 174, 52, 0.85)' : 'rgba(99, 155, 255, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 3]);
+        ctx.strokeRect(
+          ox + bx * zoom + 0.5,
+          oy + by * zoom + 0.5,
+          lb.width * zoom - 1,
+          lb.height * zoom - 1,
+        );
+        ctx.restore();
+      }
+    }
 
     // Active selection marching ants
     if (doc.selection) {
@@ -348,18 +431,22 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
       ctx.restore();
     }
 
-    // Live move drag vector indicator
+    // Live move drag HUD
     if (drag && drag.kind === 'move') {
       const dx = drag.currPixel.x - drag.startPixel.x;
       const dy = drag.currPixel.y - drag.startPixel.y;
+      const label = `Move ${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}${
+        doc.selectedLayerIds.length > 1 ? ` (${doc.selectedLayerIds.length}L)` : ''
+      }`;
       ctx.save();
-      ctx.fillStyle = 'rgba(20,24,36,0.85)';
-      ctx.fillRect(ox + 6, oy + 6, 98, 20);
-      ctx.strokeStyle = '#feae34';
-      ctx.strokeRect(ox + 6, oy + 6, 98, 20);
-      ctx.fillStyle = '#feae34';
       ctx.font = '11px monospace';
-      ctx.fillText(`Shift ${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}`, ox + 12, oy + 20);
+      const tw = ctx.measureText(label).width + 14;
+      ctx.fillStyle = 'rgba(20,24,36,0.9)';
+      ctx.fillRect(ox + 6, oy + 6, tw, 20);
+      ctx.strokeStyle = '#feae34';
+      ctx.strokeRect(ox + 6, oy + 6, tw, 20);
+      ctx.fillStyle = '#feae34';
+      ctx.fillText(label, ox + 12, oy + 20);
       ctx.restore();
     }
 
@@ -384,7 +471,12 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
           const px = center.x + off.x;
           const py = center.y + off.y;
           if (px < 0 || py < 0 || px >= doc.width || py >= doc.height) continue;
-          ctx.strokeRect(ox + px * zoom + 0.5, oy + py * zoom + 0.5, Math.max(1, zoom - 1), Math.max(1, zoom - 1));
+          ctx.strokeRect(
+            ox + px * zoom + 0.5,
+            oy + py * zoom + 0.5,
+            Math.max(1, zoom - 1),
+            Math.max(1, zoom - 1),
+          );
         }
       }
       ctx.restore();
@@ -401,6 +493,7 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
     tool,
     brush,
     store.shapeFilled,
+    store.moveWrap,
     spacePressed,
     antsOffset,
     dragTick,
@@ -411,7 +504,6 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = clientToPixel(e.clientX, e.clientY);
 
-    // Middle mouse or Space+click -> Pan
     if (e.button === 1 || spacePressed) {
       dragRef.current = {
         kind: 'pan',
@@ -426,7 +518,6 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
       return;
     }
 
-    // Alt+click quick eyedropper from any tool
     if (e.altKey || tool === 'eyedropper') {
       dispatch(
         {
@@ -642,7 +733,14 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
       const dx = drag.currPixel.x - drag.startPixel.x;
       const dy = drag.currPixel.y - drag.startPixel.y;
       if (dx !== 0 || dy !== 0) {
-        dispatch({ type: 'shift', dx, dy, wrap: store.moveWrap });
+        dispatch({
+          type: 'shift',
+          dx,
+          dy,
+          wrap: store.moveWrap,
+          layers: doc.selectedLayerIds,
+          frames: doc.selectedFrameIndices,
+        });
       }
     }
   };
@@ -650,7 +748,10 @@ export const CanvasViewport: React.FC<Props> = ({ store }) => {
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.2 : 0.83;
-    const nextZoom = Math.max(1, Math.min(48, Math.round(zoom * factor) || (e.deltaY < 0 ? zoom + 1 : zoom - 1)));
+    const nextZoom = Math.max(
+      1,
+      Math.min(48, Math.round(zoom * factor) || (e.deltaY < 0 ? zoom + 1 : zoom - 1)),
+    );
     if (nextZoom === zoom) return;
     setZoom(nextZoom);
   };

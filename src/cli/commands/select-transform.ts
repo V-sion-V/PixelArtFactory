@@ -6,7 +6,14 @@ import {
   type RotateAngle,
   type SelectionMode,
 } from '../../core/index.js';
-import { loadDocumentFile, parseOptionalInt, printOutput, saveDocumentFile } from '../fs-io.js';
+import {
+  loadDocumentFile,
+  parseCsvList,
+  parseFrameList,
+  parseOptionalInt,
+  printOutput,
+  saveDocumentFile,
+} from '../fs-io.js';
 
 export function registerSelectAndTransformCommands(program: Command, isJson: () => boolean): void {
   const sel = program.command('select').description('Marquee & magic wand selection tools');
@@ -194,22 +201,54 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
       printOutput(isJson(), res, `Rotated sprite ${a} deg -> ${doc.width}x${doc.height}`);
     });
 
-  tr.command('shift <file> <dx> <dy>')
-    .description('Translate pixels in a cel (or active selection) by (dx, dy)')
-    .option('--wrap', 'Wrap pixels around canvas edges (great for seamless tiles!)')
-    .option('--layer <selector>', 'Target layer')
-    .option('--frame <n>', 'Target frame index')
-    .action((file: string, dx: string, dy: string, opts: { wrap?: boolean; layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
-      const res = applyOperation(doc, {
-        type: 'shift',
-        dx: Number(dx),
-        dy: Number(dy),
-        wrap: Boolean(opts.wrap),
-        layer: opts.layer,
-        frame: parseOptionalInt(opts.frame),
-      });
-      saveDocumentFile(file, doc);
-      printOutput(isJson(), res, `Shifted by (${dx}, ${dy})`);
-    });
+  tr.command('shift <file> [dx] [dy]')
+    .description(
+      'Move cel(s) or active selection by (dx, dy). Non-destructive by default: off-canvas pixels are preserved.',
+    )
+    .option('--dx <px>', 'Horizontal shift delta (supports negative values)')
+    .option('--dy <px>', 'Vertical shift delta (supports negative values)')
+    .option('--wrap', 'Wrap visible canvas pixels around edges (seamless tile mode)')
+    .option('--layer <selector>', 'Single target layer')
+    .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
+    .option('--frame <n>', 'Single target frame index')
+    .option('--frames <csv>', 'Comma-separated/range frame indices e.g. "0,2" or "0-3"')
+    .action(
+      (
+        file: string,
+        dxPos: string | undefined,
+        dyPos: string | undefined,
+        opts: {
+          dx?: string;
+          dy?: string;
+          wrap?: boolean;
+          layer?: string;
+          layers?: string;
+          frame?: string;
+          frames?: string;
+        },
+      ) => {
+        const dxVal = Number(opts.dx ?? dxPos ?? 0);
+        const dyVal = Number(opts.dy ?? dyPos ?? 0);
+        if (Number.isNaN(dxVal) || Number.isNaN(dyVal)) {
+          throw new Error('shift requires numeric dx and dy');
+        }
+        const doc = loadDocumentFile(file);
+        const res = applyOperation(doc, {
+          type: 'shift',
+          dx: dxVal,
+          dy: dyVal,
+          wrap: Boolean(opts.wrap),
+          layer: opts.layer,
+          layers: parseCsvList(opts.layers),
+          frame: parseOptionalInt(opts.frame),
+          frames: parseFrameList(opts.frames),
+        });
+        saveDocumentFile(file, doc);
+        printOutput(
+          isJson(),
+          res,
+          `Shifted ${String(res.details?.celsMoved ?? 0)} cel(s) by (${dxVal}, ${dyVal})`,
+        );
+      },
+    );
 }

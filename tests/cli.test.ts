@@ -121,5 +121,29 @@ describe('paf CLI Agent E2E Workflow', () => {
     const impRes = runCli(['import', 'png', importedFile, '--in', pngOut, '--create', '--json']);
     expect(impRes.json?.ok).toBe(true);
     expect(impRes.json?.canvasWidth).toBe(128);
+
+    // 6. CLI parity for multi-select, block reorder, and non-destructive off-canvas shift
+    runCli(['layer', 'add', projectFile, '--name', 'TopLayer', '--json']);
+    const selL = runCli(['layer', 'select', projectFile, 'Body', 'TopLayer', '--mode', 'replace', '--json']);
+    expect((selL.json?.details as { selectedLayerIds: string[] }).selectedLayerIds.length).toBe(2);
+
+    const reordL = runCli(['layer', 'reorder', projectFile, '0', '--json']);
+    expect((reordL.json?.details as { order: string[] }).order.slice(0, 2)).toEqual(['Body', 'TopLayer']);
+
+    // Frame multi-select & reorder
+    runCli(['frame', 'add', projectFile, '--duration', '220', '--json']);
+    runCli(['frame', 'select', projectFile, '0', '2', '--mode', 'replace', '--json']);
+    const reordF = runCli(['frame', 'reorder', projectFile, '0', '--json']);
+    expect((reordF.json?.details as { selectedFrameIndices: number[] }).selectedFrameIndices).toEqual([0, 1]);
+
+    // Move Body far outside 16x16 canvas -> cel info confirms off-canvas preservation -> move back!
+    runCli(['transform', 'shift', projectFile, '25', '-20', '--layer', 'Body', '--frame', '0', '--json']);
+    const celInfoOff = runCli(['cel', 'info', projectFile, '--layer', 'Body', '--frame', '0', '--json']);
+    expect((celInfoOff.json?.cel as { extendsOutsideCanvas: boolean; x: number }).extendsOutsideCanvas).toBe(true);
+    expect((celInfoOff.json?.cel as { x: number }).x).toBe(25);
+
+    runCli(['transform', 'shift', projectFile, '-25', '20', '--layer', 'Body', '--frame', '0', '--json']);
+    const inspBack = runCli(['inspect', projectFile, '--layer', 'Body', '--frame', '0', '--json']);
+    expect(Number(inspBack.json?.nonEmptyPixels)).toBeGreaterThan(40);
   });
 });

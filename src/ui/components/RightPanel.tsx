@@ -5,6 +5,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GripVertical,
   Layers,
   Lock,
   Merge,
@@ -25,8 +26,17 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
+  // Synchronous ref + React state for lag-free drag-and-drop reordering
+  const draggingIdsRef = useRef<string[] | null>(null);
+  const [draggingIds, setDraggingIds] = useState<string[] | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ displayIdx: number; pos: 'before' | 'after' } | null>(null);
+
+  const selectedSet = new Set(doc.selectedLayerIds);
   const activeLayerIndex = doc.layers.findIndex((l) => l.id === doc.activeLayerId);
   const activeLayer = doc.layers[activeLayerIndex] ?? doc.layers[0];
+  const selectedIndices = doc.layers
+    .map((l, i) => (selectedSet.has(l.id) ? i : -1))
+    .filter((i) => i >= 0);
 
   // Render crisp mini live preview
   useEffect(() => {
@@ -40,10 +50,32 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
     ctx.putImageData(new ImageData(new Uint8ClampedArray(comp), doc.width, doc.height), 0, 0);
   }, [doc, revision]);
 
-  // Layers rendered top-to-bottom visually
+  // Layers rendered top-to-bottom visually (index 0 = top of stack = doc.layers[N-1])
   const topToBottomLayers = [...doc.layers].reverse();
-
   const scaleFit = Math.max(1, Math.min(4, Math.floor(120 / Math.max(doc.width, doc.height))));
+
+  const canMoveUp = selectedIndices.length > 0 && Math.max(...selectedIndices) < doc.layers.length - 1;
+  const canMoveDown = selectedIndices.length > 0 && Math.min(...selectedIndices) > 0;
+  const canDelete = doc.layers.length - doc.selectedLayerIds.length >= 1;
+  const multiSelected = doc.selectedLayerIds.length > 1;
+
+  const handleMoveBlockUp = () => {
+    if (!canMoveUp) return;
+    const maxIdx = Math.max(...selectedIndices);
+    store.reorderLayers(doc.selectedLayerIds, maxIdx + 2);
+  };
+
+  const handleMoveBlockDown = () => {
+    if (!canMoveDown) return;
+    const minIdx = Math.min(...selectedIndices);
+    store.reorderLayers(doc.selectedLayerIds, minIdx - 1);
+  };
+
+  const clearDrag = () => {
+    draggingIdsRef.current = null;
+    setDraggingIds(null);
+    setDropTarget(null);
+  };
 
   return (
     <aside className="right-dock">
@@ -67,6 +99,9 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
 
       <div className="panel-header">
         <span>Layers ({doc.layers.length})</span>
+        {multiSelected && (
+          <span className="sel-count-pill">{doc.selectedLayerIds.length} sel</span>
+        )}
       </div>
 
       {activeLayer && (
@@ -81,7 +116,7 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
               onChange={(e) =>
                 dispatch({
                   type: 'layer-blend',
-                  layer: activeLayer.id,
+                  layers: doc.selectedLayerIds,
                   blendMode: e.target.value as BlendMode,
                 })
               }
@@ -103,7 +138,7 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
               onChange={(e) =>
                 dispatch({
                   type: 'layer-opacity',
-                  layer: activeLayer.id,
+                  layers: doc.selectedLayerIds,
                   opacity: Number(e.target.value),
                 })
               }
@@ -113,35 +148,102 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
         </div>
       )}
 
-      <div className="layer-list">
-        {topToBottomLayers.map((layer) => {
+      <div
+        className="layer-list"
+        title="Click to select • Ctrl/Shift+Click to multi-select • Drag to reorder"
+      >
+        {topToBottomLayers.map((layer, displayIdx) => {
           const isActive = layer.id === doc.activeLayerId;
+          const isSelected = selectedSet.has(layer.id);
+          const isDragging = draggingIds?.includes(layer.id) ?? false;
+          const isDropBefore = dropTarget?.displayIdx === displayIdx && dropTarget.pos === 'before';
+          const isDropAfter = dropTarget?.displayIdx === displayIdx && dropTarget.pos === 'after';
+
           return (
             <div
               key={layer.id}
-              className={`layer-item ${isActive ? 'active' : ''}`}
-              onClick={() => dispatch({ type: 'layer-select', layer: layer.id }, false)}
+              draggable={renamingId !== layer.id}
+              className={`layer-item ${isSelected ? 'selected' : ''} ${isActive ? 'active' : ''} ${
+                isDragging ? 'dragging' : ''
+              } ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
+              onClick={(e) => {
+                store.selectLayerByClick(layer.id, {
+                  ctrlKey: e.ctrlKey || e.metaKey,
+                  shiftKey: e.shiftKey,
+                });
+              }}
               onDoubleClick={() => {
                 setRenamingId(layer.id);
                 setRenameDraft(layer.name);
               }}
+              onDragStart={(e) => {
+                const moving = selectedSet.has(layer.id) ? [...doc.selectedLayerIds] : [layer.id];
+                if (!selectedSet.has(layer.id)) {
+                  store.selectLayerByClick(layer.id, {});
+                }
+                draggingIdsRef.current = moving;
+                setDraggingIds(moving);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('application/x-paf-layers', JSON.stringify(moving));
+                e.dataTransfer.setData('text/plain', layer.name);
+              }}
+              onDragOver={(e) => {
+                const activeDrag =
+                  draggingIdsRef.current ??
+                  (e.dataTransfer.types.includes('application/x-paf-layers') ? [] : null);
+                if (!activeDrag) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                setDropTarget({ displayIdx, pos });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                let moving = draggingIdsRef.current;
+                if (!moving) {
+                  try {
+                    const raw = e.dataTransfer.getData('application/x-paf-layers');
+                    if (raw) moving = JSON.parse(raw) as string[];
+                  } catch {
+                    moving = null;
+                  }
+                }
+                if (!moving || moving.length === 0) {
+                  clearDrag();
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                // Translate top-to-bottom display gap into bottom-to-top doc.layers insertion gap
+                const n = doc.layers.length;
+                const insertBeforeDocIdx = pos === 'before' ? n - displayIdx : n - 1 - displayIdx;
+                store.reorderLayers(moving, insertBeforeDocIdx);
+                clearDrag();
+              }}
+              onDragEnd={clearDrag}
             >
+              <span className="drag-grip" title="Drag to reorder layer(s)">
+                <GripVertical size={12} />
+              </span>
               <button
                 className="layer-icon-btn"
-                title={layer.visible ? 'Hide Layer' : 'Show Layer'}
+                title={layer.visible ? 'Hide Layer(s)' : 'Show Layer(s)'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  dispatch({ type: 'layer-visibility', layer: layer.id, visible: !layer.visible });
+                  const targets = isSelected && multiSelected ? doc.selectedLayerIds : [layer.id];
+                  dispatch({ type: 'layer-visibility', layers: targets, visible: !layer.visible });
                 }}
               >
                 {layer.visible ? <Eye size={13} /> : <EyeOff size={13} opacity={0.4} />}
               </button>
               <button
                 className="layer-icon-btn"
-                title={layer.locked ? 'Unlock Layer' : 'Lock Layer'}
+                title={layer.locked ? 'Unlock Layer(s)' : 'Lock Layer(s)'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  dispatch({ type: 'layer-lock', layer: layer.id, locked: !layer.locked });
+                  const targets = isSelected && multiSelected ? doc.selectedLayerIds : [layer.id];
+                  dispatch({ type: 'layer-lock', layers: targets, locked: !layer.locked });
                 }}
               >
                 {layer.locked ? <Lock size={12} color="#feae34" /> : <Unlock size={12} opacity={0.35} />}
@@ -173,7 +275,7 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
                   }}
                 />
               ) : (
-                <span className="layer-name" title="Double-click to rename">
+                <span className="layer-name" title="Click / Ctrl / Shift to select • Double-click to rename">
                   {layer.name}
                 </span>
               )}
@@ -196,33 +298,27 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
           <Plus size={13} />
         </button>
         <button
-          title="Duplicate Layer"
-          onClick={() => dispatch({ type: 'layer-duplicate', layer: activeLayer?.id })}
+          title={multiSelected ? `Duplicate ${doc.selectedLayerIds.length} Layers` : 'Duplicate Layer'}
+          onClick={() => dispatch({ type: 'layer-duplicate', layers: doc.selectedLayerIds })}
         >
           <Copy size={13} />
         </button>
-        <button
-          title="Move Layer Up"
-          disabled={activeLayerIndex >= doc.layers.length - 1}
-          onClick={() =>
-            dispatch({ type: 'layer-move', layer: activeLayer?.id, toIndex: activeLayerIndex + 1 })
-          }
-        >
+        <button title="Move Selected Layer(s) Up" disabled={!canMoveUp} onClick={handleMoveBlockUp}>
           <ArrowUp size={13} />
         </button>
-        <button
-          title="Move Layer Down"
-          disabled={activeLayerIndex <= 0}
-          onClick={() =>
-            dispatch({ type: 'layer-move', layer: activeLayer?.id, toIndex: activeLayerIndex - 1 })
-          }
-        >
+        <button title="Move Selected Layer(s) Down" disabled={!canMoveDown} onClick={handleMoveBlockDown}>
           <ArrowDown size={13} />
         </button>
         <button
-          title="Merge Down"
-          disabled={activeLayerIndex <= 0}
-          onClick={() => dispatch({ type: 'layer-merge-down', layer: activeLayer?.id })}
+          title={multiSelected ? `Merge ${doc.selectedLayerIds.length} Selected Layers` : 'Merge Down'}
+          disabled={!multiSelected && activeLayerIndex <= 0}
+          onClick={() => {
+            if (multiSelected) {
+              dispatch({ type: 'layer-merge', layers: doc.selectedLayerIds });
+            } else {
+              dispatch({ type: 'layer-merge-down', layer: activeLayer?.id });
+            }
+          }}
         >
           <Merge size={13} />
         </button>
@@ -234,9 +330,9 @@ export const RightPanel: React.FC<Props> = ({ store }) => {
           <Layers size={13} />
         </button>
         <button
-          title="Delete Layer"
-          disabled={doc.layers.length <= 1}
-          onClick={() => dispatch({ type: 'layer-remove', layer: activeLayer?.id })}
+          title={multiSelected ? `Delete ${doc.selectedLayerIds.length} Selected Layers` : 'Delete Layer'}
+          disabled={!canDelete}
+          onClick={() => dispatch({ type: 'layer-remove', layers: doc.selectedLayerIds })}
         >
           <Trash2 size={13} />
         </button>

@@ -83,6 +83,37 @@ export function parseOptionalInt(val: string | undefined): number | undefined {
   return Math.round(n);
 }
 
+export function parseCsvList(val: string | undefined): string[] | undefined {
+  if (!val) return undefined;
+  const parts = val
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts : undefined;
+}
+
+export function parseFrameList(val: string | undefined): number[] | undefined {
+  if (!val) return undefined;
+  const out: number[] = [];
+  for (const part of val.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const rangeMatch = part.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) out.push(i);
+    } else {
+      const n = Number(part);
+      if (Number.isNaN(n) || !Number.isInteger(n)) {
+        throw new Error(`Invalid frame index "${part}"`);
+      }
+      out.push(n);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function printOutput(jsonMode: boolean, data: unknown, humanText?: string): void {
   if (jsonMode) {
     process.stdout.write(`${JSON.stringify({ ok: true, ...(typeof data === 'object' && data !== null ? data : { result: data }) }, null, 2)}\n`);

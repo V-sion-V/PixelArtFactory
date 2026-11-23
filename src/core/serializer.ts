@@ -1,5 +1,28 @@
-import type { AnimationTag, CelRef, Frame, Layer, PixelDocument, SelectionMask } from './types.js';
+import type {
+  AnimationTag,
+  CelBuffer,
+  CelRef,
+  Frame,
+  Layer,
+  PixelDocument,
+  SelectionMask,
+} from './types.js';
 import { base64ToUint8, decodeBufferRLE, encodeBufferRLE, uint8ToBase64 } from './pixel-buffer.js';
+
+export interface SerializedCelRef {
+  layerId: string;
+  frameId: string;
+  bufferId: string;
+  x?: number;
+  y?: number;
+}
+
+export interface SerializedBufferEntry {
+  encoding: 'rle-rgba-b64';
+  width?: number;
+  height?: number;
+  data: string;
+}
 
 export interface SerializedPafV1 {
   format: 'pixel-art-factory';
@@ -9,31 +32,42 @@ export interface SerializedPafV1 {
   height: number;
   layers: Layer[];
   frames: Frame[];
-  cels: Record<string, CelRef>;
-  buffers: Record<string, { encoding: 'rle-rgba-b64'; data: string }>;
+  cels: Record<string, SerializedCelRef>;
+  buffers: Record<string, SerializedBufferEntry>;
   palette: string[];
   tags: AnimationTag[];
   activeLayerId: string;
+  selectedLayerIds?: string[];
   activeFrameIndex: number;
+  selectedFrameIndices?: number[];
   fgColor: string;
   bgColor: string;
   selection: { width: number; height: number; maskBase64: string } | null;
 }
 
 export function serializeDocument(doc: PixelDocument, pretty = true): string {
-  // Garbage collect unreferenced buffers on save
   const referenced = new Set<string>();
-  for (const cel of Object.values(doc.cels)) {
+  const cels: Record<string, SerializedCelRef> = {};
+  for (const [k, cel] of Object.entries(doc.cels)) {
     referenced.add(cel.bufferId);
+    cels[k] = {
+      layerId: cel.layerId,
+      frameId: cel.frameId,
+      bufferId: cel.bufferId,
+      x: cel.x,
+      y: cel.y,
+    };
   }
 
-  const buffers: SerializedPafV1['buffers'] = {};
+  const buffers: Record<string, SerializedBufferEntry> = {};
   for (const bufId of referenced) {
-    const raw = doc.buffers[bufId];
-    if (!raw) continue;
+    const buf = doc.buffers[bufId];
+    if (!buf) continue;
     buffers[bufId] = {
       encoding: 'rle-rgba-b64',
-      data: encodeBufferRLE(raw),
+      width: buf.width,
+      height: buf.height,
+      data: encodeBufferRLE(buf.data),
     };
   }
 
@@ -45,12 +79,14 @@ export function serializeDocument(doc: PixelDocument, pretty = true): string {
     height: doc.height,
     layers: doc.layers,
     frames: doc.frames,
-    cels: doc.cels,
+    cels,
     buffers,
     palette: doc.palette,
     tags: doc.tags,
     activeLayerId: doc.activeLayerId,
+    selectedLayerIds: doc.selectedLayerIds,
     activeFrameIndex: doc.activeFrameIndex,
+    selectedFrameIndices: doc.selectedFrameIndices,
     fgColor: doc.fgColor,
     bgColor: doc.bgColor,
     selection: doc.selection
@@ -68,20 +104,38 @@ export function serializeDocument(doc: PixelDocument, pretty = true): string {
 export function deserializeDocument(json: string): PixelDocument {
   const parsed = JSON.parse(json) as Partial<SerializedPafV1>;
   if (parsed.format !== 'pixel-art-factory' || parsed.version !== 1) {
-    throw new Error(`Unsupported .paf.json format or version: ${String(parsed.format)} v${String(parsed.version)}`);
+    throw new Error(
+      `Unsupported .paf.json format or version: ${String(parsed.format)} v${String(parsed.version)}`,
+    );
   }
   if (!parsed.width || !parsed.height || !Array.isArray(parsed.layers) || !Array.isArray(parsed.frames)) {
     throw new Error('Malformed .paf.json document: missing dimensions, layers, or frames');
   }
 
-  const expectedBytes = parsed.width * parsed.height * 4;
-  const buffers: Record<string, Uint8ClampedArray> = {};
+  const buffers: Record<string, CelBuffer> = {};
   for (const [id, entry] of Object.entries(parsed.buffers ?? {})) {
     if (entry.encoding === 'rle-rgba-b64') {
-      buffers[id] = decodeBufferRLE(entry.data, expectedBytes);
+      const bw = entry.width ?? parsed.width;
+      const bh = entry.height ?? parsed.height;
+      buffers[id] = {
+        width: bw,
+        height: bh,
+        data: decodeBufferRLE(entry.data, bw * bh * 4),
+      };
     } else {
       throw new Error(`Unsupported buffer encoding: ${String(entry.encoding)}`);
     }
+  }
+
+  const cels: Record<string, CelRef> = {};
+  for (const [k, rawCel] of Object.entries(parsed.cels ?? {})) {
+    cels[k] = {
+      layerId: rawCel.layerId,
+      frameId: rawCel.frameId,
+      bufferId: rawCel.bufferId,
+      x: rawCel.x ?? 0,
+      y: rawCel.y ?? 0,
+    };
   }
 
   let selection: SelectionMask | null = null;
@@ -96,6 +150,25 @@ export function deserializeDocument(json: string): PixelDocument {
     };
   }
 
+  const validLayerIds = new Set(parsed.layers.map((l) => l.id));
+  const activeLayerId =
+    parsed.activeLayerId && validLayerIds.has(parsed.activeLayerId)
+      ? parsed.activeLayerId
+      : parsed.layers[0]?.id ?? '';
+
+  const rawSelLayers = (parsed.selectedLayerIds ?? []).filter((id) => validLayerIds.has(id));
+  const selectedLayerIds = rawSelLayers.length > 0 ? [...new Set(rawSelLayers)] : activeLayerId ? [activeLayerId] : [];
+  if (activeLayerId && !selectedLayerIds.includes(activeLayerId)) {
+    selectedLayerIds.push(activeLayerId);
+  }
+
+  const activeFrameIndex = Math.max(0, Math.min(parsed.frames.length - 1, parsed.activeFrameIndex ?? 0));
+  const rawSelFrames = (parsed.selectedFrameIndices ?? [])
+    .filter((i) => Number.isInteger(i) && i >= 0 && i < parsed.frames!.length);
+  const selectedFrameSet = new Set(rawSelFrames.length > 0 ? rawSelFrames : [activeFrameIndex]);
+  selectedFrameSet.add(activeFrameIndex);
+  const selectedFrameIndices = [...selectedFrameSet].sort((a, b) => a - b);
+
   return {
     version: 1,
     name: parsed.name ?? 'Untitled',
@@ -103,12 +176,14 @@ export function deserializeDocument(json: string): PixelDocument {
     height: parsed.height,
     layers: parsed.layers,
     frames: parsed.frames,
-    cels: parsed.cels ?? {},
+    cels,
     buffers,
     palette: parsed.palette ?? [],
     tags: parsed.tags ?? [],
-    activeLayerId: parsed.activeLayerId ?? parsed.layers[0]?.id ?? '',
-    activeFrameIndex: Math.max(0, Math.min(parsed.frames.length - 1, parsed.activeFrameIndex ?? 0)),
+    activeLayerId,
+    selectedLayerIds,
+    activeFrameIndex,
+    selectedFrameIndices,
     fgColor: parsed.fgColor ?? '#ffffff',
     bgColor: parsed.bgColor ?? '#000000',
     selection,

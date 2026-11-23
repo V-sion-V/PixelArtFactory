@@ -9,14 +9,16 @@ export function adjustHSLBuffer(
   height: number,
   options: { hue?: number; saturation?: number; lightness?: number },
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): void {
-  const dH = options.hue ?? 0;         // -180..180
-  const dS = options.saturation ?? 0;  // -100..100
-  const dL = options.lightness ?? 0;   // -100..100
+  const dH = options.hue ?? 0;
+  const dS = options.saturation ?? 0;
+  const dL = options.lightness ?? 0;
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       if (buf[idx + 3] === 0) continue;
       const hsl = rgbToHsl(buf[idx], buf[idx + 1], buf[idx + 2]);
@@ -38,16 +40,18 @@ export function adjustBrightnessContrastBuffer(
   height: number,
   options: { brightness?: number; contrast?: number },
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): void {
-  const brightness = options.brightness ?? 0; // -100..100
-  const contrast = options.contrast ?? 0;     // -100..100
+  const brightness = options.brightness ?? 0;
+  const contrast = options.contrast ?? 0;
   const bOffset = (brightness / 100) * 255;
   const cVal = (contrast / 100) * 255;
   const factor = (259 * (cVal + 255)) / (255 * (259 - cVal));
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       if (buf[idx + 3] === 0) continue;
       buf[idx] = clampByte(factor * (buf[idx] + bOffset - 128) + 128);
@@ -62,10 +66,12 @@ export function invertBufferColors(
   width: number,
   height: number,
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): void {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       if (buf[idx + 3] === 0) continue;
       buf[idx] = 255 - buf[idx];
@@ -80,10 +86,12 @@ export function grayscaleBufferColors(
   width: number,
   height: number,
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): void {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       if (buf[idx + 3] === 0) continue;
       const lum = clampByte(0.299 * buf[idx] + 0.587 * buf[idx + 1] + 0.114 * buf[idx + 2]);
@@ -102,13 +110,15 @@ export function replaceBufferColor(
   toColor: string | RGBA,
   tolerance = 0,
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): number {
   const from = parseColor(fromColor);
   const to = parseColor(toColor);
   let replaced = 0;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       const cur: RGBA = {
         r: buf[idx],
@@ -130,9 +140,6 @@ export function replaceBufferColor(
 
 export type OutlineMode = '4-way' | '8-way' | 'inside';
 
-/**
- * Aseprite-style Auto-Outline effect.
- */
 export function applyOutlineBuffer(
   buf: Uint8ClampedArray,
   width: number,
@@ -140,6 +147,8 @@ export function applyOutlineBuffer(
   color: string | RGBA,
   mode: OutlineMode = '4-way',
   selection: SelectionMask | null = null,
+  originX = 0,
+  originY = 0,
 ): number {
   const col = parseColor(color);
   const src = cloneBuffer(buf);
@@ -161,7 +170,7 @@ export function applyOutlineBuffer(
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (!isSelected(selection, x, y)) continue;
+      if (!isSelected(selection, originX + x, originY + y)) continue;
       const idx = (y * width + x) * 4;
       const isOpaque = src[idx + 3] > 0;
 

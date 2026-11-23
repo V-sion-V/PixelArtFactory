@@ -81,6 +81,8 @@ export type Anchor =
 
 export type SelectionMode = 'replace' | 'add' | 'subtract';
 
+export type MultiSelectMode = 'replace' | 'add' | 'toggle' | 'range';
+
 export type FlipDirection = 'horizontal' | 'vertical';
 
 export type RotateAngle = 90 | 180 | 270;
@@ -118,6 +120,16 @@ export interface CelRef {
   layerId: string;
   frameId: string;
   bufferId: string;
+  /** Top-left X offset of this cel buffer in canvas coordinates (may be negative or outside canvas). */
+  x: number;
+  /** Top-left Y offset of this cel buffer in canvas coordinates (may be negative or outside canvas). */
+  y: number;
+}
+
+export interface CelBuffer {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
 }
 
 export interface AnimationTag {
@@ -143,11 +155,13 @@ export interface PixelDocument {
   layers: Layer[]; // bottom (0) -> top (length - 1)
   frames: Frame[];
   cels: Record<string, CelRef>; // key: `${layerId}:${frameId}`
-  buffers: Record<string, Uint8ClampedArray>; // key: bufferId, length = width * height * 4
+  buffers: Record<string, CelBuffer>; // key: bufferId, can be larger or smaller than canvas!
   palette: string[]; // hex colors
   tags: AnimationTag[];
   activeLayerId: string;
+  selectedLayerIds: string[];
   activeFrameIndex: number;
+  selectedFrameIndices: number[];
   fgColor: string;
   bgColor: string;
   selection: SelectionMask | null;

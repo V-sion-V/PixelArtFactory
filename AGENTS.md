@@ -29,8 +29,8 @@ examples/        # Sample .paf.json sprites and exported assets
 ```
 
 ### Native Project Format (`.paf.json`)
-- Human- and agent-inspectable JSON metadata (dimensions, palette, layers, blend modes, frames, durations, tags, active selection).
-- Cel RGBA buffers are RLE + Base64 compressed inside the JSON, ensuring lossless, compact, cross-platform storage shared seamlessly between GUI and CLI.
+- Human- and agent-inspectable JSON metadata (dimensions, palette, layers, blend modes, frames, durations, tags, active & multi-selected layers/frames, active pixel selection).
+- **Non-destructive oversized / positioned cels**: Each cel stores its own canvas offset `(x, y)` and each cel buffer stores its own `(width, height)` with RLE + Base64 pixel data. Moving a layer outside the canvas or importing a larger image never truncates pixels — rendering/export clips to the canvas viewport while full off-canvas pixel data is preserved in memory and `.paf.json`.
 
 ---
 
@@ -44,6 +44,7 @@ Pass `--json` to any command for structured JSON output.
    - `paf new sprite.paf.json --width 32 --height 32 --palette endesga32`
    - `paf info sprite.paf.json --json`
    - `paf inspect sprite.paf.json` (renders an ASCII symbol map + color legend + bounding box so text-only agents can see exact pixels)
+   - `paf cel info sprite.paf.json --layer Body --frame 0 --json` (inspect cel `(x, y, width, height)` & off-canvas bounds)
    - `paf export png sprite.paf.json --out preview.png --scale 8 --grid` (scaled preview with coordinate grid for multimodal vision verification)
 2. **Draw & edit** (individual commands or fast batch execution):
    - Single commands: `paf draw pixel`, `paf draw stroke`, `paf draw line`, `paf draw rect`, `paf draw ellipse`, `paf draw fill`, `paf draw erase`, `paf draw eyedrop`, `paf draw outline`
@@ -53,15 +54,18 @@ Pass `--json` to any command for structured JSON output.
      # or pipe JSON array of Operation objects via stdin:
      cat ops.json | paf exec sprite.paf.json --stdin
      ```
-3. **Layers, blending, selection, transforms, color adjustments**:
-   - `paf layer list|add|remove|rename|visibility|lock|opacity|blend|move|duplicate|merge-down|flatten`
-   - `paf select rect|ellipse|wand|all|none|invert|clear|shift`
-   - `paf transform resize-canvas|resize-sprite|crop|trim|flip|rotate`
-   - `paf color hsl|bc|invert|grayscale|replace|outline`
+3. **Layers, multi-selection, reordering, blending, transforms, color adjustments**:
+   - `paf layer list|add|remove|rename|visibility|lock|opacity|blend|move|reorder|duplicate|merge-down|merge|flatten|select`
+     - Multi-select & block reorder: `paf layer select sprite.paf.json Body Face --mode replace`, `paf layer reorder sprite.paf.json 4 --layers Body,Face`, `paf layer merge sprite.paf.json --layers Body,Face`
+   - `paf select rect|ellipse|wand|all|none|invert`
+   - `paf transform resize-canvas|resize-sprite|crop|trim|flip|rotate|shift`
+     - Non-destructive off-canvas move: `paf transform shift sprite.paf.json 20 -10 --layers Body,Face` (preserves off-canvas pixels; use `paf cel crop-canvas` only if explicitly clipping)
+   - `paf color hsl|bc|invert|grayscale|replace`
    - `paf palette list|add|set|remove|preset|extract`
 4. **Animation**:
-   - `paf frame list|add|duplicate|remove|duration|move`
-   - `paf cel clear|copy|link`
+   - `paf frame list|add|duplicate|remove|duration|move|reorder|select`
+     - Multi-select & block reorder: `paf frame select sprite.paf.json 0 2`, `paf frame reorder sprite.paf.json 4 --frames 0,2`
+   - `paf cel info|clear|copy|link|unlink|crop-canvas`
    - `paf tag list|add|remove`
 5. **Import & Export**:
    - `paf import png sprite.paf.json --in input.png`

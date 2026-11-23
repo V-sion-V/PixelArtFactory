@@ -1,4 +1,4 @@
-import type { RGBA, Rect } from './types.js';
+import type { CelBuffer, CelRef, RGBA, Rect } from './types.js';
 import { clampByte } from './color.js';
 
 export function createBuffer(width: number, height: number, fill?: RGBA): Uint8ClampedArray {
@@ -14,8 +14,77 @@ export function createBuffer(width: number, height: number, fill?: RGBA): Uint8C
   return buf;
 }
 
+export function createCelBuffer(width: number, height: number, fill?: RGBA): CelBuffer {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  return {
+    width: w,
+    height: h,
+    data: createBuffer(w, h, fill),
+  };
+}
+
 export function cloneBuffer(buf: Uint8ClampedArray): Uint8ClampedArray {
   return new Uint8ClampedArray(buf);
+}
+
+export function cloneCelBuffer(buf: CelBuffer): CelBuffer {
+  return {
+    width: buf.width,
+    height: buf.height,
+    data: cloneBuffer(buf.data),
+  };
+}
+
+/**
+ * Expands `buf` in-place so that at `cel.x, cel.y` it covers `targetRect` (in canvas coordinates)
+ * without losing any existing pixels (including pixels outside the canvas).
+ * Updates `x, y` on `cel` and any sibling `linkedCels` sharing the same buffer.
+ */
+export function expandCelBufferToCover(
+  cel: CelRef,
+  buf: CelBuffer,
+  targetRect: Rect,
+  linkedCels: CelRef[] = [cel],
+): void {
+  const curMinX = cel.x;
+  const curMinY = cel.y;
+  const curMaxX = cel.x + buf.width;
+  const curMaxY = cel.y + buf.height;
+
+  const newMinX = Math.min(curMinX, Math.floor(targetRect.x));
+  const newMinY = Math.min(curMinY, Math.floor(targetRect.y));
+  const newMaxX = Math.max(curMaxX, Math.ceil(targetRect.x + targetRect.width));
+  const newMaxY = Math.max(curMaxY, Math.ceil(targetRect.y + targetRect.height));
+
+  if (newMinX === curMinX && newMinY === curMinY && newMaxX === curMaxX && newMaxY === curMaxY) {
+    return;
+  }
+
+  const newW = Math.max(1, newMaxX - newMinX);
+  const newH = Math.max(1, newMaxY - newMinY);
+  const next = createBuffer(newW, newH);
+  const offsetX = curMinX - newMinX;
+  const offsetY = curMinY - newMinY;
+
+  for (let y = 0; y < buf.height; y++) {
+    const srcRowStart = y * buf.width * 4;
+    const dstRowStart = ((y + offsetY) * newW + offsetX) * 4;
+    next.set(buf.data.subarray(srcRowStart, srcRowStart + buf.width * 4), dstRowStart);
+  }
+
+  buf.width = newW;
+  buf.height = newH;
+  buf.data = next;
+
+  const dx = newMinX - curMinX;
+  const dy = newMinY - curMinY;
+  if (dx !== 0 || dy !== 0) {
+    for (const c of linkedCels) {
+      c.x += dx;
+      c.y += dy;
+    }
+  }
 }
 
 export function inBounds(width: number, height: number, x: number, y: number): boolean {
@@ -130,6 +199,35 @@ export function getBufferBounds(
   return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
 }
 
+/**
+ * Returns a canvas-sized (canvasW x canvasH) RGBA snapshot of a positioned CelBuffer (clipped to canvas).
+ */
+export function renderCelToCanvasBuffer(
+  cel: CelRef,
+  buf: CelBuffer,
+  canvasW: number,
+  canvasH: number,
+): Uint8ClampedArray {
+  const out = createBuffer(canvasW, canvasH);
+  const x0 = Math.max(0, cel.x);
+  const y0 = Math.max(0, cel.y);
+  const x1 = Math.min(canvasW, cel.x + buf.width);
+  const y1 = Math.min(canvasH, cel.y + buf.height);
+  for (let cy = y0; cy < y1; cy++) {
+    const sy = cy - cel.y;
+    for (let cx = x0; cx < x1; cx++) {
+      const sx = cx - cel.x;
+      const sIdx = (sy * buf.width + sx) * 4;
+      const dIdx = (cy * canvasW + cx) * 4;
+      out[dIdx] = buf.data[sIdx];
+      out[dIdx + 1] = buf.data[sIdx + 1];
+      out[dIdx + 2] = buf.data[sIdx + 2];
+      out[dIdx + 3] = buf.data[sIdx + 3];
+    }
+  }
+  return out;
+}
+
 // Pure JS Base64 encoder/decoder (works identically in browser & Node without globals)
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LOOKUP = new Uint8Array(256).fill(255);
@@ -178,7 +276,6 @@ export function base64ToUint8(b64: string): Uint8Array {
 
 /**
  * Compact pixel-level RLE encoder: [runLenHi, runLenLo, r, g, b, a] per run (max run 65535).
- * Highly effective for pixel art sprites (often 10x-50x compression).
  */
 export function encodeBufferRLE(buf: Uint8ClampedArray): string {
   const pixelCount = buf.length / 4;

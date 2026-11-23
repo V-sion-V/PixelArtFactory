@@ -203,10 +203,12 @@ export function clearSelectedPixels(
   width: number,
   height: number,
   selection: SelectionMask | null,
+  originX = 0,
+  originY = 0,
 ): void {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (isSelected(selection, x, y)) {
+      if (isSelected(selection, originX + x, originY + y)) {
         const idx = (y * width + x) * 4;
         buf[idx] = 0;
         buf[idx + 1] = 0;
@@ -222,16 +224,21 @@ export function extractSelectedBuffer(
   width: number,
   height: number,
   selection: SelectionMask | null,
+  originX = 0,
+  originY = 0,
 ): { rect: Rect; data: Uint8ClampedArray } | null {
-  const bounds = selection ? getSelectionBounds(selection) : { x: 0, y: 0, width, height };
+  const bounds = selection ? getSelectionBounds(selection) : { x: originX, y: originY, width, height };
   if (!bounds) return null;
   const out = createBuffer(bounds.width, bounds.height);
   for (let y = 0; y < bounds.height; y++) {
     for (let x = 0; x < bounds.width; x++) {
-      const sx = bounds.x + x;
-      const sy = bounds.y + y;
-      if (!isSelected(selection, sx, sy)) continue;
-      const srcIdx = (sy * width + sx) * 4;
+      const cx = bounds.x + x;
+      const cy = bounds.y + y;
+      if (selection && !isSelected(selection, cx, cy)) continue;
+      const lx = cx - originX;
+      const ly = cy - originY;
+      if (lx < 0 || ly < 0 || lx >= width || ly >= height) continue;
+      const srcIdx = (ly * width + lx) * 4;
       const dstIdx = (y * bounds.width + x) * 4;
       out[dstIdx] = buf[srcIdx];
       out[dstIdx + 1] = buf[srcIdx + 1];

@@ -52,13 +52,13 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
       const info = inspectDocumentInfo(doc);
       const lines = [
         `Project: ${info.name} (${info.width}x${info.height})`,
-        `Active: layer=${info.activeLayerId}, frame=${info.activeFrameIndex}, fg=${info.fgColor}, bg=${info.bgColor}`,
+        `Active: layer=${info.activeLayerId} (selected=${info.selectedLayerIds.length}), frame=${info.activeFrameIndex} (selected=[${info.selectedFrameIndices.join(',')}]), fg=${info.fgColor}, bg=${info.bgColor}`,
         `Selection: ${info.selectionBounds ? JSON.stringify(info.selectionBounds) : 'none'}`,
         `Layers (${info.layers.length}, bottom->top):`,
-        ...info.layers.map(
-          (l) =>
-            `  [${l.index}] ${l.name} (${l.id}) vis=${l.visible} lock=${l.locked} opacity=${l.opacity} blend=${l.blendMode} frames=[${l.populatedFrames.join(',')}]`,
-        ),
+        ...info.layers.map((l) => {
+          const offCount = l.cels.filter((c) => c.extendsOutsideCanvas).length;
+          return `  [${l.index}] ${l.name} (${l.id}) vis=${l.visible} lock=${l.locked} opacity=${l.opacity} blend=${l.blendMode} frames=[${l.populatedFrames.join(',')}]${offCount > 0 ? ` offCanvasCels=${offCount}` : ''}`;
+        }),
         `Frames (${info.frames.length}): ${info.frames.map((f) => `#${f.index}(${f.durationMs}ms)`).join(', ')}`,
         `Tags (${info.tags.length}): ${info.tags.map((t) => `${t.name}[${t.from}-${t.to}:${t.direction}]`).join(', ') || 'none'}`,
         `Palette (${info.paletteCount}): ${info.palette.slice(0, 16).join(' ')}${info.paletteCount > 16 ? ' ...' : ''}`,
@@ -152,17 +152,19 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
           'crop { x?, y?, width?, height? } | trim {}',
           'flip { direction: "horizontal"|"vertical", scope?: "cel"|"document", layer?, frame? }',
           'rotate { angle: 90|180|270 }',
-          'shift { dx, dy, wrap?, layer?, frame? }',
+          'shift { dx, dy, wrap?, layer?, layers?, frame?, frames? } (non-destructive off-canvas move by default)',
         ],
         layers: [
-          'layer-add { name?, opacity?, blendMode?, index? } | layer-remove { layer? } | layer-rename { layer?, name }',
-          'layer-visibility { layer?, visible } | layer-lock { layer?, locked } | layer-opacity { layer?, opacity } | layer-blend { layer?, blendMode }',
-          'layer-move { layer?, toIndex } | layer-duplicate { layer?, name? } | layer-merge-down { layer? } | layer-flatten {} | layer-select { layer }',
+          'layer-add { name?, opacity?, blendMode?, index? } | layer-remove { layer?, layers? } | layer-rename { layer?, name }',
+          'layer-visibility { layer?, layers?, visible } | layer-lock { layer?, layers?, locked } | layer-opacity { layer?, layers?, opacity } | layer-blend { layer?, layers?, blendMode }',
+          'layer-move { layer?, toIndex } | layer-reorder { layers, toIndex } | layer-duplicate { layer?, layers?, name? } | layer-merge-down { layer? } | layer-merge { layers? } | layer-flatten {}',
+          'layer-select { layer?, layers?, mode?: "replace"|"add"|"toggle"|"range", anchorLayer? }',
         ],
         animation: [
-          'frame-add { durationMs?, index?, duplicatePrevious? } | frame-duplicate { frame? } | frame-remove { frame? }',
-          'frame-duration { frame?, durationMs } | frame-move { frame, toIndex } | frame-select { frame }',
-          'cel-clear { layer?, frame? } | cel-copy { fromLayer?, fromFrame, toLayer?, toFrame } | cel-link { fromLayer?, fromFrame, toLayer?, toFrame } | cel-unlink { layer?, frame? }',
+          'frame-add { durationMs?, index?, duplicatePrevious? } | frame-duplicate { frame?, frames? } | frame-remove { frame?, frames? }',
+          'frame-duration { frame?, frames?, durationMs } | frame-move { frame, toIndex } | frame-reorder { frames, toIndex }',
+          'frame-select { frame?, frames?, mode?: "replace"|"add"|"toggle"|"range", anchorFrame? }',
+          'cel-clear { layer?, layers?, frame?, frames? } | cel-copy { fromLayer?, fromFrame, toLayer?, toFrame } | cel-link { fromLayer?, fromFrame, toLayer?, toFrame } | cel-unlink { layer?, frame? } | cel-crop-to-canvas { layer?, frame? }',
           'tag-add { name, from, to, direction?: "forward"|"reverse"|"pingpong", color? } | tag-remove { nameOrId }',
         ],
       };

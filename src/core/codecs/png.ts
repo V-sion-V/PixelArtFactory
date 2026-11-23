@@ -155,28 +155,30 @@ export function importPngIntoDocument(
     doc.width = decoded.width;
     doc.height = decoded.height;
     doc.selection = null;
-    for (const [id, buf] of Object.entries(doc.buffers)) {
-      if (buf.length !== doc.width * doc.height * 4) {
-        doc.buffers[id] = createBuffer(doc.width, doc.height);
-      }
-    }
   }
 
-  const buf = ensureCelBuffer(doc, layer.id, frameIdx);
   const ox = Math.round(options.offsetX ?? 0);
   const oy = Math.round(options.offsetY ?? 0);
+  // Preserve full imported PNG dimensions even when larger than canvas!
+  const { cel, buffer } = ensureCelBuffer(doc, layer.id, frameIdx, true, {
+    x: ox,
+    y: oy,
+    width: decoded.width,
+    height: decoded.height,
+  });
+
   for (let y = 0; y < decoded.height; y++) {
-    const ty = y + oy;
-    if (ty < 0 || ty >= doc.height) continue;
+    const ly = oy + y - cel.y;
+    if (ly < 0 || ly >= buffer.height) continue;
     for (let x = 0; x < decoded.width; x++) {
-      const tx = x + ox;
-      if (tx < 0 || tx >= doc.width) continue;
+      const lx = ox + x - cel.x;
+      if (lx < 0 || lx >= buffer.width) continue;
       const srcIdx = (y * decoded.width + x) * 4;
-      const dstIdx = (ty * doc.width + tx) * 4;
-      buf[dstIdx] = decoded.data[srcIdx];
-      buf[dstIdx + 1] = decoded.data[srcIdx + 1];
-      buf[dstIdx + 2] = decoded.data[srcIdx + 2];
-      buf[dstIdx + 3] = decoded.data[srcIdx + 3];
+      const dstIdx = (ly * buffer.width + lx) * 4;
+      buffer.data[dstIdx] = decoded.data[srcIdx];
+      buffer.data[dstIdx + 1] = decoded.data[srcIdx + 1];
+      buffer.data[dstIdx + 2] = decoded.data[srcIdx + 2];
+      buffer.data[dstIdx + 3] = decoded.data[srcIdx + 3];
     }
   }
   return { width: decoded.width, height: decoded.height };
