@@ -13,6 +13,7 @@
     "build:cli": "node scripts/build-cli.mjs",
     "preview": "vite preview",
     "paf": "tsx src/cli/index.ts",
+    "install-skill": "node scripts/install-skill.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"

@@ -4,6 +4,7 @@ import { registerDrawCommands } from './commands/draw.js';
 import { registerSelectAndTransformCommands } from './commands/select-transform.js';
 import { registerColorPaletteLayerAnimationCommands } from './commands/edit-meta.js';
 import { registerIoCommands } from './commands/io.js';
+import { registerStudioAndLiveCommands } from './commands/studio.js';
 
 const program = new Command();
 
@@ -31,6 +32,7 @@ registerDrawCommands(program, isJson);
 registerSelectAndTransformCommands(program, isJson);
 registerColorPaletteLayerAnimationCommands(program, isJson);
 registerIoCommands(program, isJson);
+registerStudioAndLiveCommands(program, isJson);
 attachJsonFlagRecursively(program);
 
 program.hook('preAction', (thisCommand, actionCommand) => {

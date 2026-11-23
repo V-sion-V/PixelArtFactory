@@ -22,8 +22,8 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
     .command('rect <file> <x> <y> <width> <height>')
     .description('Select a rectangular region')
     .option('--mode <replace|add|subtract>', 'Selection combine mode', 'replace')
-    .action((file: string, x: string, y: string, w: string, h: string, opts: { mode: SelectionMode }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, w: string, h: string, opts: { mode: SelectionMode }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'select-rect',
         x: Number(x),
@@ -32,7 +32,7 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         height: Number(h),
         mode: opts.mode,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Selected rect (${x},${y} ${w}x${h})`);
     });
 
@@ -40,8 +40,8 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
     .command('ellipse <file> <x> <y> <width> <height>')
     .description('Select an elliptical region')
     .option('--mode <replace|add|subtract>', 'Selection combine mode', 'replace')
-    .action((file: string, x: string, y: string, w: string, h: string, opts: { mode: SelectionMode }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, w: string, h: string, opts: { mode: SelectionMode }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'select-ellipse',
         x: Number(x),
@@ -50,7 +50,7 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         height: Number(h),
         mode: opts.mode,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Selected ellipse (${x},${y} ${w}x${h})`);
     });
 
@@ -63,8 +63,8 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
     .option('--mode <replace|add|subtract>', 'Selection combine mode', 'replace')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'select-wand',
         x: Number(x),
@@ -76,37 +76,37 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Magic wand selected from (${x},${y})`);
     });
 
   sel
     .command('all <file>')
     .description('Select entire canvas')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'select-all' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Selected all');
     });
 
   sel
     .command('none <file>')
     .description('Clear active selection')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'select-none' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Cleared selection');
     });
 
   sel
     .command('invert <file>')
     .description('Invert active selection')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'select-invert' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Inverted selection');
     });
 
@@ -120,8 +120,8 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
       'center',
     )
     .option('--fill <color>', 'Optional fill color for newly expanded area')
-    .action((file: string, w: string, h: string, opts: { anchor: Anchor; fill?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, w: string, h: string, opts: { anchor: Anchor; fill?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'resize-canvas',
         width: Number(w),
@@ -129,27 +129,27 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         anchor: opts.anchor,
         fill: opts.fill,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Resized canvas to ${doc.width}x${doc.height}`);
     });
 
   tr.command('resize-sprite <file> <width> <height>')
     .description('Scale entire sprite using crisp nearest-neighbor interpolation')
-    .action((file: string, w: string, h: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, w: string, h: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'resize-sprite',
         width: Number(w),
         height: Number(h),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Scaled sprite to ${doc.width}x${doc.height}`);
     });
 
   tr.command('crop <file> [x] [y] [width] [height]')
     .description('Crop canvas to given rect or to active selection if omitted')
-    .action((file: string, x?: string, y?: string, w?: string, h?: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x?: string, y?: string, w?: string, h?: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'crop',
         x: parseOptionalInt(x),
@@ -157,16 +157,16 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         width: parseOptionalInt(w),
         height: parseOptionalInt(h),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Cropped canvas to ${doc.width}x${doc.height}`);
     });
 
   tr.command('trim <file>')
     .description('Auto-trim transparent margins around sprite content across all frames')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'trim' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Trimmed canvas to ${doc.width}x${doc.height}`);
     });
 
@@ -175,8 +175,8 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
     .option('--scope <cel|document>', 'Flip scope', 'cel')
     .option('--layer <selector>', 'Target layer (when scope=cel)')
     .option('--frame <n>', 'Target frame (when scope=cel)')
-    .action((file: string, direction: FlipDirection, opts: { scope: 'cel' | 'document'; layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, direction: FlipDirection, opts: { scope: 'cel' | 'document'; layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'flip',
         direction,
@@ -184,20 +184,20 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Flipped ${opts.scope} ${direction}`);
     });
 
   tr.command('rotate <file> <angle>')
     .description('Rotate entire sprite by 90, 180, or 270 degrees clockwise')
-    .action((file: string, angle: string) => {
+    .action(async (file: string, angle: string) => {
       const a = Number(angle);
       if (a !== 90 && a !== 180 && a !== 270) {
         throw new Error('Angle must be 90, 180, or 270');
       }
-      const doc = loadDocumentFile(file);
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'rotate', angle: a as RotateAngle });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Rotated sprite ${a} deg -> ${doc.width}x${doc.height}`);
     });
 
@@ -212,8 +212,7 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
     .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
     .option('--frame <n>', 'Single target frame index')
     .option('--frames <csv>', 'Comma-separated/range frame indices e.g. "0,2" or "0-3"')
-    .action(
-      (
+    .action(async (
         file: string,
         dxPos: string | undefined,
         dyPos: string | undefined,
@@ -232,7 +231,7 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
         if (Number.isNaN(dxVal) || Number.isNaN(dyVal)) {
           throw new Error('shift requires numeric dx and dy');
         }
-        const doc = loadDocumentFile(file);
+        const doc = await loadDocumentFile(file);
         const res = applyOperation(doc, {
           type: 'shift',
           dx: dxVal,
@@ -243,7 +242,7 @@ export function registerSelectAndTransformCommands(program: Command, isJson: () 
           frame: parseOptionalInt(opts.frame),
           frames: parseFrameList(opts.frames),
         });
-        saveDocumentFile(file, doc);
+        await saveDocumentFile(file, doc);
         printOutput(
           isJson(),
           res,

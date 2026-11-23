@@ -10,6 +10,7 @@ import {
   type SpritesheetLayout,
 } from '../../core/index.js';
 import {
+  isLiveTarget,
   loadDocumentFile,
   parseOptionalInt,
   printOutput,
@@ -19,7 +20,7 @@ import {
 } from '../fs-io.js';
 
 export function registerIoCommands(program: Command, isJson: () => boolean): void {
-  const exp = program.command('export').description('Export pixel art to PNG, Spritesheet, or Animated GIF');
+  const exp = program.command('export').description('Export pixel art to PNG, Spritesheet, or Animated GIF (supports @live)');
 
   exp
     .command('png <file>')
@@ -31,8 +32,8 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
     .option('--grid', 'Overlay pixel gridlines (requires --scale >= 4)')
     .option('--grid-color <hex>', 'Gridline color', '#80808088')
     .option('--bg <hex>', 'Optional opaque background color')
-    .action((file: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const frame = parseOptionalInt(opts.frame as string | undefined) ?? doc.activeFrameIndex;
       const scale = Number(opts.scale ?? 1);
       const png = exportFramePng(doc, frame, {
@@ -60,8 +61,8 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
     .option('--padding <px>', 'Padding between cells', '0')
     .option('--scale <n>', 'Integer scale factor', '1')
     .option('--bg <hex>', 'Optional background color')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const sheet = exportSpritesheet(doc, {
         layout: (opts.layout as SpritesheetLayout) ?? 'horizontal',
         columns: parseOptionalInt(opts.columns),
@@ -89,8 +90,8 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
     .option('--repeat <n>', '0=forever, -1=once, N=repeat N times', '0')
     .option('--bg <hex>', 'Optional solid background color')
     .option('--tag <name>', 'Export only frames inside an animation tag')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const scale = Number(opts.scale ?? 1);
       const gif = exportAnimatedGif(doc, {
         scale,
@@ -106,11 +107,11 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
       );
     });
 
-  const imp = program.command('import').description('Import external images into a PixelArtFactory project');
+  const imp = program.command('import').description('Import external images into a PixelArtFactory project (supports @live)');
 
   imp
     .command('png <file>')
-    .description('Import a PNG into an existing project cel, or create a new project from PNG')
+    .description('Import a PNG into an existing project cel (or @live), or create a new project from PNG')
     .requiredOption('-i, --in <path>', 'Input PNG path')
     .option('--layer <selector>', 'Destination layer')
     .option('--frame <n>', 'Destination frame')
@@ -118,10 +119,10 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
     .option('--y <px>', 'Vertical paste offset', '0')
     .option('--resize-canvas', 'Resize project canvas to match PNG dimensions')
     .option('--create', 'Create new .paf.json sized to the imported PNG')
-    .action((file: string, opts: Record<string, string | boolean | undefined>) => {
+    .action(async (file: string, opts: Record<string, string | boolean | undefined>) => {
       const pngBytes = new Uint8Array(fs.readFileSync(String(opts.in)));
       let doc;
-      if (opts.create || !fs.existsSync(file)) {
+      if (!isLiveTarget(file) && (opts.create || !fs.existsSync(file))) {
         const decoded = decodePngToRgba(pngBytes);
         doc = createDocument({
           name: file.replace(/^.*[\\/]/, '').replace(/\.paf(\.json)?$/i, ''),
@@ -129,7 +130,7 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
           height: decoded.height,
         });
       } else {
-        doc = loadDocumentFile(file);
+        doc = await loadDocumentFile(file);
       }
       const res = importPngIntoDocument(doc, pngBytes, {
         layer: opts.layer as string | undefined,
@@ -138,7 +139,7 @@ export function registerIoCommands(program: Command, isJson: () => boolean): voi
         offsetX: parseOptionalInt(opts.x as string | undefined),
         offsetY: parseOptionalInt(opts.y as string | undefined),
       });
-      const savedPath = saveDocumentFile(file, doc);
+      const savedPath = await saveDocumentFile(file, doc);
       printOutput(
         isJson(),
         { file: savedPath, importedWidth: res.width, importedHeight: res.height, canvasWidth: doc.width, canvasHeight: doc.height },

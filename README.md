@@ -82,7 +82,30 @@ node dist/cli/index.js export spritesheet hero.paf.json --out sheet.png --meta s
 node dist/cli/index.js export gif hero.paf.json --out anim.gif --scale 4
 ```
 
-### 3. Run Tests & Typecheck
+### 3. Global CLI, Live Studio & Antigravity Agent Skill (Use From Any Workspace!)
+Install `paf` globally and register the `pixel-art-factory` Skill so AI agents can launch or connect to PixelArtFactory from **any project directory** without opening this repository:
+```bash
+npm run build
+npm link
+npm run install-skill
+```
+
+Then from **any workspace**:
+```bash
+# Launch live GUI Studio in background (or detect an already-running GUI!)
+paf studio start --detach --open --json
+paf studio list --json
+
+# Operate LIVE inside the open browser Studio (user watches updates in real time!)
+paf live new -W 32 -H 32 --name hero --json
+cat ops.json | paf live exec --stdin --json
+paf draw ellipse @live 8 8 16 16 --color "#63c74d" --filled
+paf live save ./assets/hero.paf.json --json
+paf live export gif --out ./assets/hero.gif --scale 4 --json
+paf studio stop --json
+```
+
+### 4. Run Tests & Typecheck
 ```bash
 npm run typecheck
 npm test

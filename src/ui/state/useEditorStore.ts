@@ -76,9 +76,14 @@ export function useEditorStore() {
   const [toast, setToast] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [autoSync, setAutoSync] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<{ connected: boolean; url: string; port: number } | null>(null);
   const lastMtimeRef = useRef<number>(0);
   const layerAnchorIdRef = useRef<string>(manager.doc.activeLayerId);
   const frameAnchorRef = useRef<number>(manager.doc.activeFrameIndex);
+  const liveClientIdRef = useRef<string>(`gui_${Math.random().toString(36).slice(2, 9)}`);
+  const lastSyncedLiveRevRef = useRef<number>(-1);
+  const suppressLivePushRef = useRef<boolean>(false);
+  const liveReadyRef = useRef<boolean>(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -341,6 +346,153 @@ export function useEditorStore() {
     [manager, bump, showToast],
   );
 
+  // Live Agent <-> GUI Real-Time SSE Connection (/api/live/*)
+  useEffect(() => {
+    let cancelled = false;
+    let eventSource: EventSource | null = null;
+
+    const pullRemoteDoc = async (reason?: string, recordUndo = true) => {
+      try {
+        const res = await fetch('/api/live/doc');
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          ok: boolean;
+          revision?: number;
+          openFile?: string | null;
+          content?: string;
+        };
+        if (!json.ok || !json.content || cancelled) return;
+        const rev = json.revision ?? 0;
+        if (rev <= lastSyncedLiveRevRef.current) return;
+        lastSyncedLiveRevRef.current = rev;
+
+        const remoteDoc = deserializeDocument(json.content);
+        suppressLivePushRef.current = true;
+        if (recordUndo && liveReadyRef.current) {
+          manager.pushSnapshot();
+          manager.doc = remoteDoc;
+        } else {
+          manager.loadDocument(remoteDoc);
+          const fitZoom = Math.max(
+            2,
+            Math.min(24, Math.floor(420 / Math.max(remoteDoc.width, remoteDoc.height))),
+          );
+          setZoom(fitZoom);
+          setPan({ x: 0, y: 0 });
+        }
+        layerAnchorIdRef.current = remoteDoc.activeLayerId;
+        frameAnchorRef.current = remoteDoc.activeFrameIndex;
+        if (json.openFile !== undefined) {
+          setWorkspacePath(json.openFile);
+        }
+        bump();
+        if (reason && liveReadyRef.current) {
+          showToast(`Live sync (${reason})`);
+        }
+      } catch {
+        // Static build without live server -> gracefully stay offline
+      }
+    };
+
+    const initLive = async () => {
+      try {
+        const res = await fetch('/api/live/status');
+        if (!res.ok || cancelled) return;
+        const status = (await res.json()) as {
+          ok: boolean;
+          url?: string;
+          port?: number;
+          revision?: number;
+          openFile?: string | null;
+        };
+        if (!status.ok || cancelled) return;
+        setLiveStatus({
+          connected: true,
+          url: status.url ?? window.location.origin,
+          port: status.port ?? Number(window.location.port || 80),
+        });
+
+        if ((status.revision ?? 0) > 0 || status.openFile) {
+          await pullRemoteDoc(undefined, false);
+        } else {
+          lastSyncedLiveRevRef.current = status.revision ?? 0;
+        }
+        liveReadyRef.current = true;
+
+        eventSource = new EventSource('/api/live/events');
+        eventSource.addEventListener('connected', (ev) => {
+          try {
+            const data = JSON.parse((ev as MessageEvent).data) as { port?: number; url?: string };
+            setLiveStatus({
+              connected: true,
+              url: data.url ?? window.location.origin,
+              port: data.port ?? Number(window.location.port || 80),
+            });
+          } catch {
+            // ignore
+          }
+        });
+        eventSource.addEventListener('doc-updated', (ev) => {
+          try {
+            const data = JSON.parse((ev as MessageEvent).data) as {
+              revision: number;
+              sourceClientId?: string;
+              reason?: string;
+            };
+            if (data.sourceClientId === liveClientIdRef.current) return;
+            if (data.revision <= lastSyncedLiveRevRef.current) return;
+            void pullRemoteDoc(data.reason ?? 'agent', true);
+          } catch {
+            // ignore
+          }
+        });
+        eventSource.onerror = () => {
+          setLiveStatus((prev) => (prev ? { ...prev, connected: false } : null));
+        };
+      } catch {
+        // Running as static bundle without live server
+      }
+    };
+
+    void initLive();
+    return () => {
+      cancelled = true;
+      eventSource?.close();
+    };
+  }, [manager, bump, showToast]);
+
+  // Push local GUI edits to Live Studio Hub so connected Agents always see latest state
+  useEffect(() => {
+    if (!liveReadyRef.current) return;
+    if (suppressLivePushRef.current) {
+      suppressLivePushRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const content = serializeDocument(manager.doc, false);
+      void fetch('/api/live/doc', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          content,
+          openFile: workspacePath,
+          sourceClientId: liveClientIdRef.current,
+          reason: 'gui-edit',
+        }),
+      })
+        .then((r) => r.json())
+        .then((j: { ok: boolean; revision?: number }) => {
+          if (j.ok && j.revision !== undefined) {
+            lastSyncedLiveRevRef.current = Math.max(lastSyncedLiveRevRef.current, j.revision);
+          }
+        })
+        .catch(() => {
+          // ignore offline
+        });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [revision, workspacePath, manager]);
+
   // Live workspace auto-sync (lets user watch an AI agent draw via CLI in real time!)
   useEffect(() => {
     if (!autoSync || !workspacePath) return;
@@ -588,6 +740,7 @@ export function useEditorStore() {
     setWorkspacePath,
     autoSync,
     setAutoSync,
+    liveStatus,
     dispatch,
     dispatchBatch,
     undo,

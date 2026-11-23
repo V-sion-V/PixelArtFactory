@@ -31,30 +31,30 @@ export function registerColorPaletteLayerAnimationCommands(
   color
     .command('fg <file> <hex>')
     .description('Set foreground color')
-    .action((file: string, hex: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, hex: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'set-fg-color', color: hex });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `FG color = ${doc.fgColor}`);
     });
 
   color
     .command('bg <file> <hex>')
     .description('Set background color')
-    .action((file: string, hex: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, hex: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'set-bg-color', color: hex });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `BG color = ${doc.bgColor}`);
     });
 
   color
     .command('swap <file>')
     .description('Swap foreground and background colors')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'swap-colors' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Swapped FG=${doc.fgColor}, BG=${doc.bgColor}`);
     });
 
@@ -67,8 +67,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--scope <cel|layer|all>', 'Adjustment scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'adjust-hsl',
         hue: Number(opts.hue ?? 0),
@@ -78,7 +78,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Adjusted HSL (H:${opts.hue} S:${opts.sat} L:${opts.light})`);
     });
 
@@ -90,8 +90,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--scope <cel|layer|all>', 'Adjustment scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'adjust-bc',
         brightness: Number(opts.brightness ?? 0),
@@ -100,7 +100,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Adjusted Brightness=${opts.brightness}, Contrast=${opts.contrast}`);
     });
 
@@ -110,15 +110,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--scope <cel|layer|all>', 'Adjustment scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: { scope: 'cel' | 'layer' | 'all'; layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { scope: 'cel' | 'layer' | 'all'; layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'color-invert',
         scope: opts.scope,
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Inverted colors');
     });
 
@@ -128,15 +128,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--scope <cel|layer|all>', 'Adjustment scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: { scope: 'cel' | 'layer' | 'all'; layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { scope: 'cel' | 'layer' | 'all'; layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'color-grayscale',
         scope: opts.scope,
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Converted to grayscale');
     });
 
@@ -147,8 +147,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--scope <cel|layer|all>', 'Scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, from: string, to: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, from: string, to: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'color-replace',
         from,
@@ -158,7 +158,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Replaced ${res.details?.pixelsReplaced ?? 0} pixel(s) (${from} -> ${to})`);
     });
 
@@ -168,7 +168,7 @@ export function registerColorPaletteLayerAnimationCommands(
   pal
     .command('presets')
     .description('List built-in palette presets')
-    .action(() => {
+    .action(async () => {
       const names = Object.keys(PALETTE_PRESETS);
       printOutput(
         isJson(),
@@ -180,8 +180,8 @@ export function registerColorPaletteLayerAnimationCommands(
   pal
     .command('list <file>')
     .description('List colors in project palette')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       printOutput(
         isJson(),
         { palette: doc.palette },
@@ -192,40 +192,40 @@ export function registerColorPaletteLayerAnimationCommands(
   pal
     .command('add <file> <color>')
     .description('Append color to palette')
-    .action((file: string, hex: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, hex: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'palette-add', color: hex });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Added ${String(res.details?.color)} at index ${String(res.details?.index)}`);
     });
 
   pal
     .command('set <file> <index> <color>')
     .description('Update palette color at index')
-    .action((file: string, index: string, hex: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, index: string, hex: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'palette-set', index: Number(index), color: hex });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set palette[${index}] = ${String(res.details?.color)}`);
     });
 
   pal
     .command('remove <file> <index>')
     .description('Remove palette entry at index')
-    .action((file: string, index: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, index: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'palette-remove', index: Number(index) });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Removed palette[${index}]`);
     });
 
   pal
     .command('preset <file> <presetName>')
     .description('Load a built-in palette preset')
-    .action((file: string, presetName: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, presetName: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'palette-load-preset', preset: presetName });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Loaded palette preset "${presetName}" (${doc.palette.length} colors)`);
     });
 
@@ -233,10 +233,10 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('extract <file>')
     .description('Extract palette from colors currently used in the sprite')
     .option('--max <n>', 'Max colors', '64')
-    .action((file: string, opts: { max: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { max: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'palette-extract', maxColors: Number(opts.max) });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Extracted ${doc.palette.length} colors into palette`);
     });
 
@@ -248,8 +248,8 @@ export function registerColorPaletteLayerAnimationCommands(
   layer
     .command('list <file>')
     .description('List all layers from bottom (0) to top (* active, + multi-selected)')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const selSet = new Set(doc.selectedLayerIds);
       printOutput(
         isJson(),
@@ -270,8 +270,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--opacity <0-255>', 'Layer opacity', '255')
     .option('--blend <mode>', `Blend mode (${BLEND_MODES.join('|')})`, 'normal')
     .option('--index <n>', 'Insert position (0 = bottom)')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'layer-add',
         name: opts.name,
@@ -279,7 +279,7 @@ export function registerColorPaletteLayerAnimationCommands(
         blendMode: (opts.blend as BlendMode) ?? 'normal',
         index: parseOptionalInt(opts.index),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Added layer "${(res.details?.layer as { name: string })?.name}"`);
     });
 
@@ -288,11 +288,11 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Remove one or more layers (supports --layers csv or --selected)')
     .option('--layers <csv>', 'Comma-separated layer selectors')
     .option('--selected', 'Remove all currently selected layers')
-    .action((file: string, selector: string | undefined, opts: { layers?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, selector: string | undefined, opts: { layers?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, { type: 'layer-remove', layer: selector, layers: layersArg });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Removed layer(s): ${JSON.stringify(res.details?.removedLayerIds)}`);
     });
 
@@ -300,10 +300,10 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('rename <file> <newName>')
     .description('Rename a layer')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, newName: string, opts: { layer?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, newName: string, opts: { layer?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'layer-rename', layer: opts.layer, name: newName });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Renamed layer to "${newName}"`);
     });
 
@@ -313,12 +313,12 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--layer <selector>', 'Target layer')
     .option('--layers <csv>', 'Comma-separated target layers')
     .option('--selected', 'Apply to all currently selected layers')
-    .action((file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const visible = parseBoolFlag(state);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, { type: 'layer-visibility', layer: opts.layer, layers: layersArg, visible });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer visibility = ${visible}`);
     });
 
@@ -328,12 +328,12 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--layer <selector>', 'Target layer')
     .option('--layers <csv>', 'Comma-separated target layers')
     .option('--selected', 'Apply to all currently selected layers')
-    .action((file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, state: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const locked = parseBoolFlag(state);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, { type: 'layer-lock', layer: opts.layer, layers: layersArg, locked });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer lock = ${locked}`);
     });
 
@@ -343,8 +343,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--layer <selector>', 'Target layer')
     .option('--layers <csv>', 'Comma-separated target layers')
     .option('--selected', 'Apply to all currently selected layers')
-    .action((file: string, value: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, value: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, {
         type: 'layer-opacity',
@@ -352,7 +352,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layers: layersArg,
         opacity: Number(value),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer opacity = ${value}`);
     });
 
@@ -362,11 +362,11 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--layer <selector>', 'Target layer')
     .option('--layers <csv>', 'Comma-separated target layers')
     .option('--selected', 'Apply to all currently selected layers')
-    .action((file: string, mode: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
+    .action(async (file: string, mode: string, opts: { layer?: string; layers?: string; selected?: boolean }) => {
       if (!BLEND_MODES.includes(mode as BlendMode)) {
         throw new Error(`Invalid blend mode "${mode}". Allowed: ${BLEND_MODES.join(', ')}`);
       }
-      const doc = loadDocumentFile(file);
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, {
         type: 'layer-blend',
@@ -374,7 +374,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layers: layersArg,
         blendMode: mode as BlendMode,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set layer blendMode = ${mode}`);
     });
 
@@ -382,10 +382,10 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('move <file> <toIndex>')
     .description('Move a single layer to stack index (0 = bottom)')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, toIndex: string, opts: { layer?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, toIndex: string, opts: { layer?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'layer-move', layer: opts.layer, toIndex: Number(toIndex) });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Moved layer to index ${toIndex}`);
     });
 
@@ -393,15 +393,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('reorder <file> <toIndex>')
     .description('Move one or more layers as a block before stack gap index (0..layerCount)')
     .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
-    .action((file: string, toIndex: string, opts: { layers?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, toIndex: string, opts: { layers?: string }) => {
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? doc.selectedLayerIds;
       const res = applyOperation(doc, {
         type: 'layer-reorder',
         layers: layersArg,
         toIndex: Number(toIndex),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(
         isJson(),
         res,
@@ -416,8 +416,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--layers <csv>', 'Comma-separated target layers')
     .option('--selected', 'Duplicate all currently selected layers')
     .option('--name <name>', 'Name for duplicated layer (single layer only)')
-    .action((file: string, opts: { layer?: string; layers?: string; selected?: boolean; name?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string; layers?: string; selected?: boolean; name?: string }) => {
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
       const res = applyOperation(doc, {
         type: 'layer-duplicate',
@@ -425,7 +425,7 @@ export function registerColorPaletteLayerAnimationCommands(
         layers: layersArg,
         name: opts.name,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Duplicated layer(s)');
     });
 
@@ -433,10 +433,10 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('merge-down <file>')
     .description('Merge layer into the layer immediately below it (preserves off-canvas bounds)')
     .option('--layer <selector>', 'Target layer')
-    .action((file: string, opts: { layer?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'layer-merge-down', layer: opts.layer });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Merged layer down');
     });
 
@@ -444,21 +444,21 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('merge <file>')
     .description('Merge multiple specified or selected layers into one (preserves off-canvas bounds)')
     .option('--layers <csv>', 'Comma-separated layers (defaults to selected layers)')
-    .action((file: string, opts: { layers?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layers?: string }) => {
+      const doc = await loadDocumentFile(file);
       const layersArg = parseCsvList(opts.layers) ?? doc.selectedLayerIds;
       const res = applyOperation(doc, { type: 'layer-merge', layers: layersArg });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Merged ${String(res.details?.mergedCount ?? 0)} layer(s)`);
     });
 
   layer
     .command('flatten <file>')
     .description('Flatten all visible layers into one')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'layer-flatten' });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Flattened all layers');
     });
 
@@ -467,20 +467,19 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Select one or more layers (supports --mode replace|add|toggle|range)')
     .option('--mode <replace|add|toggle|range>', 'Selection mode', 'replace')
     .option('--anchor <selector>', 'Range anchor layer for --mode range')
-    .action(
-      (
+    .action(async (
         file: string,
         selectors: string[],
         opts: { mode: MultiSelectMode; anchor?: string },
       ) => {
-        const doc = loadDocumentFile(file);
+        const doc = await loadDocumentFile(file);
         const res = applyOperation(doc, {
           type: 'layer-select',
           layers: selectors,
           mode: opts.mode,
           anchorLayer: opts.anchor,
         });
-        saveDocumentFile(file, doc);
+        await saveDocumentFile(file, doc);
         printOutput(
           isJson(),
           res,
@@ -497,8 +496,8 @@ export function registerColorPaletteLayerAnimationCommands(
   frame
     .command('list <file>')
     .description('List all frames and durations (* active, + multi-selected)')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const selSet = new Set(doc.selectedFrameIndices);
       printOutput(
         isJson(),
@@ -522,15 +521,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--duration <ms>', 'Frame duration in milliseconds')
     .option('--index <n>', 'Insert index')
     .option('--duplicate', 'Copy cels from previous frame')
-    .action((file: string, opts: { duration?: string; index?: string; duplicate?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { duration?: string; index?: string; duplicate?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'frame-add',
         durationMs: parseOptionalInt(opts.duration),
         index: parseOptionalInt(opts.index),
         duplicatePrevious: Boolean(opts.duplicate),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Added frame #${String(res.details?.frameIndex)}`);
     });
 
@@ -540,15 +539,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--frame <n>', 'Single source frame index')
     .option('--frames <csv>', 'Comma-separated/range frame indices e.g. "0,2" or "0-2"')
     .option('--selected', 'Duplicate all currently selected frames')
-    .action((file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
       const res = applyOperation(doc, {
         type: 'frame-duplicate',
         frame: parseOptionalInt(opts.frame),
         frames: framesArg,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Duplicated frame(s) -> ${JSON.stringify(res.details?.frameIndices)}`);
     });
 
@@ -558,15 +557,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--frame <n>', 'Single frame index')
     .option('--frames <csv>', 'Comma-separated/range frame indices')
     .option('--selected', 'Remove all currently selected frames')
-    .action((file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
       const res = applyOperation(doc, {
         type: 'frame-remove',
         frame: parseOptionalInt(opts.frame),
         frames: framesArg,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Removed frame(s): ${JSON.stringify(res.details?.removedFrameIndices)}`);
     });
 
@@ -576,8 +575,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--frame <n>', 'Single frame index')
     .option('--frames <csv>', 'Comma-separated/range frame indices')
     .option('--selected', 'Apply to all currently selected frames')
-    .action((file: string, ms: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, ms: string, opts: { frame?: string; frames?: string; selected?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
       const res = applyOperation(doc, {
         type: 'frame-duration',
@@ -585,17 +584,17 @@ export function registerColorPaletteLayerAnimationCommands(
         frames: framesArg,
         durationMs: Number(ms),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set duration=${ms}ms on frame(s) ${JSON.stringify(res.details?.frameIndices)}`);
     });
 
   frame
     .command('move <file> <from> <to>')
     .description('Move a single frame to index')
-    .action((file: string, from: string, to: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, from: string, to: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'frame-move', frame: Number(from), toIndex: Number(to) });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Moved frame ${from} -> ${to}`);
     });
 
@@ -603,15 +602,15 @@ export function registerColorPaletteLayerAnimationCommands(
     .command('reorder <file> <toIndex>')
     .description('Move one or more frames as a block before gap index (0..frameCount)')
     .option('--frames <csv>', 'Comma-separated/range frame indices (defaults to selected frames)')
-    .action((file: string, toIndex: string, opts: { frames?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, toIndex: string, opts: { frames?: string }) => {
+      const doc = await loadDocumentFile(file);
       const framesArg = parseFrameList(opts.frames) ?? doc.selectedFrameIndices;
       const res = applyOperation(doc, {
         type: 'frame-reorder',
         frames: framesArg,
         toIndex: Number(toIndex),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(
         isJson(),
         res,
@@ -624,13 +623,12 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Select one or more frames (supports --mode replace|add|toggle|range)')
     .option('--mode <replace|add|toggle|range>', 'Selection mode', 'replace')
     .option('--anchor <n>', 'Range anchor frame for --mode range')
-    .action(
-      (
+    .action(async (
         file: string,
         indices: string[],
         opts: { mode: MultiSelectMode; anchor?: string },
       ) => {
-        const doc = loadDocumentFile(file);
+        const doc = await loadDocumentFile(file);
         const parsed = parseFrameList(indices.join(',')) ?? [];
         const res = applyOperation(doc, {
           type: 'frame-select',
@@ -638,7 +636,7 @@ export function registerColorPaletteLayerAnimationCommands(
           mode: opts.mode,
           anchorFrame: parseOptionalInt(opts.anchor),
         });
-        saveDocumentFile(file, doc);
+        await saveDocumentFile(file, doc);
         printOutput(
           isJson(),
           res,
@@ -655,8 +653,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Inspect cel position (x,y), full buffer dimensions, and off-canvas extent')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame')
-    .action((file: string, opts: { layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const l = resolveLayer(doc, opts.layer);
       const fIdx = resolveFrameIndex(doc, parseOptionalInt(opts.frame));
       const entry = getCelEntry(doc, l.id, fIdx);
@@ -704,12 +702,11 @@ export function registerColorPaletteLayerAnimationCommands(
     .option('--frame <n>', 'Target frame')
     .option('--frames <csv>', 'Comma-separated/range target frames')
     .option('--selected', 'Clear all currently selected layer x frame cels')
-    .action(
-      (
+    .action(async (
         file: string,
         opts: { layer?: string; layers?: string; frame?: string; frames?: string; selected?: boolean },
       ) => {
-        const doc = loadDocumentFile(file);
+        const doc = await loadDocumentFile(file);
         const layersArg = parseCsvList(opts.layers) ?? (opts.selected ? doc.selectedLayerIds : undefined);
         const framesArg = parseFrameList(opts.frames) ?? (opts.selected ? doc.selectedFrameIndices : undefined);
         const res = applyOperation(doc, {
@@ -719,7 +716,7 @@ export function registerColorPaletteLayerAnimationCommands(
           frame: parseOptionalInt(opts.frame),
           frames: framesArg,
         });
-        saveDocumentFile(file, doc);
+        await saveDocumentFile(file, doc);
         printOutput(isJson(), res, 'Cleared cel(s)');
       },
     );
@@ -731,8 +728,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .requiredOption('--to-frame <n>', 'Destination frame index')
     .option('--from-layer <selector>', 'Source layer')
     .option('--to-layer <selector>', 'Destination layer')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'cel-copy',
         fromLayer: opts.fromLayer,
@@ -740,7 +737,7 @@ export function registerColorPaletteLayerAnimationCommands(
         fromFrame: Number(opts.fromFrame),
         toFrame: Number(opts.toFrame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Copied cel frame ${opts.fromFrame} -> ${opts.toFrame}`);
     });
 
@@ -751,8 +748,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .requiredOption('--to-frame <n>', 'Destination frame index')
     .option('--from-layer <selector>', 'Source layer')
     .option('--to-layer <selector>', 'Destination layer')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'cel-link',
         fromLayer: opts.fromLayer,
@@ -760,7 +757,7 @@ export function registerColorPaletteLayerAnimationCommands(
         fromFrame: Number(opts.fromFrame),
         toFrame: Number(opts.toFrame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Linked cel frame ${opts.fromFrame} <-> ${opts.toFrame}`);
     });
 
@@ -769,14 +766,14 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Unlink a shared cel into its own independent buffer')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame')
-    .action((file: string, opts: { layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'cel-unlink',
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Unlinked cel');
     });
 
@@ -785,14 +782,14 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Explicitly discard off-canvas pixels on a cel, cropping its buffer to canvas bounds')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame')
-    .action((file: string, opts: { layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'cel-crop-to-canvas',
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Cropped cel buffer to canvas bounds');
     });
 
@@ -802,8 +799,8 @@ export function registerColorPaletteLayerAnimationCommands(
   tag
     .command('list <file>')
     .description('List animation tags')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       printOutput(
         isJson(),
         { tags: doc.tags },
@@ -818,8 +815,8 @@ export function registerColorPaletteLayerAnimationCommands(
     .description('Add a named animation tag over a frame range')
     .option('--direction <forward|reverse|pingpong>', 'Playback direction', 'forward')
     .option('--color <hex>', 'Tag color', '#5fcde4')
-    .action((file: string, name: string, from: string, to: string, opts: { direction: TagDirection; color: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, name: string, from: string, to: string, opts: { direction: TagDirection; color: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'tag-add',
         name,
@@ -828,17 +825,17 @@ export function registerColorPaletteLayerAnimationCommands(
         direction: opts.direction,
         color: opts.color,
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Added tag "${name}" [${from}..${to}]`);
     });
 
   tag
     .command('remove <file> <nameOrId>')
     .description('Remove an animation tag')
-    .action((file: string, nameOrId: string) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, nameOrId: string) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, { type: 'tag-remove', nameOrId });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Removed tag "${nameOrId}"`);
     });
 }

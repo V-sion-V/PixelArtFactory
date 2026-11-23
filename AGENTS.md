@@ -72,6 +72,13 @@ Pass `--json` to any command for structured JSON output.
    - `paf export png sprite.paf.json --out frame.png --frame 0 --scale 4`
    - `paf export spritesheet sprite.paf.json --out sheet.png --meta sheet.json --layout horizontal`
    - `paf export gif sprite.paf.json --out anim.gif --scale 4`
+6. **Cross-Workspace Studio Launch & Live Remote Control**:
+   - `paf studio start --detach --open --json` (launches GUI + Live API from any working directory)
+   - `paf studio list --json` (discovers running `paf studio` and `npm run dev` instances via `~/.paf/instances.json`)
+   - `paf studio stop --json`
+   - `paf live info|inspect|exec|new|open|save|undo|redo|export|import` (real-time SSE sync to open GUI)
+   - Universal `@live` / `@live:<port>` target supported as `<file>` in every `paf` subcommand!
+   - Global Antigravity Skill lives in `skills/pixel-art-factory/` and syncs to `~/.gemini/config/skills/pixel-art-factory/` via `npm run install-skill`.
 
 ---
 

@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
+import { LiveStudioHub } from './src/cli/live-hub.js';
 
 function workspaceBridgePlugin(): Plugin {
   const rootDir = process.cwd();
@@ -37,8 +38,40 @@ function workspaceBridgePlugin(): Plugin {
   }
 
   return {
-    name: 'paf-workspace-bridge',
+    name: 'paf-workspace-and-live-bridge',
     configureServer(server) {
+      const hub = new LiveStudioHub({
+        mode: 'vite-dev',
+        workspaceRoot: rootDir,
+      });
+
+      server.httpServer?.once('listening', () => {
+        const addr = server.httpServer?.address();
+        if (addr && typeof addr === 'object') {
+          hub.attachListeningPort(addr.port);
+        }
+      });
+
+      server.httpServer?.once('close', () => {
+        hub.dispose();
+      });
+
+      // Live Agent <-> GUI Session Hub (/api/live/*)
+      server.middlewares.use('/api/live', (req, res, next) => {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        void hub
+          .handleLiveRequest(req, res, url.pathname || '/', url.searchParams)
+          .then((handled) => {
+            if (!handled) next();
+          })
+          .catch((err) => {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: false, error: String(err) }));
+          });
+      });
+
+      // Workspace File Bridge (/api/workspace/*)
       server.middlewares.use('/api/workspace', (req, res, next) => {
         const url = new URL(req.url ?? '/', 'http://localhost');
         res.setHeader('Content-Type', 'application/json; charset=utf-8');

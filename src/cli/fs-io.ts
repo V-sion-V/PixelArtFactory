@@ -7,8 +7,45 @@ import {
   type Point,
   type Rect,
 } from '../core/index.js';
+import { resolveLiveUrl } from './instance-registry.js';
 
-export function loadDocumentFile(filePath: string): PixelDocument {
+export function isLiveTarget(filePath: string): boolean {
+  const s = filePath.trim();
+  return (
+    s === '@live' ||
+    s.startsWith('@live:') ||
+    s.startsWith('live://') ||
+    s.startsWith('http://') ||
+    s.startsWith('https://')
+  );
+}
+
+export async function resolveTargetLiveUrl(filePath: string): Promise<string> {
+  const s = filePath.trim();
+  if (s === '@live' || s === 'live://') {
+    return resolveLiveUrl();
+  }
+  if (s.startsWith('@live:')) {
+    const rest = s.slice('@live:'.length);
+    return resolveLiveUrl(rest.startsWith('http') ? rest : `http://127.0.0.1:${rest}`);
+  }
+  if (s.startsWith('live://')) {
+    const rest = s.slice('live://'.length);
+    return resolveLiveUrl(rest.startsWith('http') ? rest : `http://${rest}`);
+  }
+  return resolveLiveUrl(s);
+}
+
+export async function loadDocumentFile(filePath: string): Promise<PixelDocument> {
+  if (isLiveTarget(filePath)) {
+    const url = await resolveTargetLiveUrl(filePath);
+    const res = await fetch(`${url}/api/live/doc`);
+    const json = (await res.json()) as { ok: boolean; content?: string; error?: string };
+    if (!res.ok || !json.ok || !json.content) {
+      throw new Error(json.error ?? `Failed to load live document from ${url}`);
+    }
+    return deserializeDocument(json.content);
+  }
   const abs = path.resolve(filePath);
   if (!fs.existsSync(abs)) {
     throw new Error(`Project file not found: ${filePath}`);
@@ -17,7 +54,25 @@ export function loadDocumentFile(filePath: string): PixelDocument {
   return deserializeDocument(raw);
 }
 
-export function saveDocumentFile(filePath: string, doc: PixelDocument): string {
+export async function saveDocumentFile(filePath: string, doc: PixelDocument): Promise<string> {
+  if (isLiveTarget(filePath)) {
+    const url = await resolveTargetLiveUrl(filePath);
+    const res = await fetch(`${url}/api/live/doc`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content: serializeDocument(doc, false),
+        sourceClientId: 'cli',
+        reason: 'cli-edit',
+        recordUndo: true,
+      }),
+    });
+    const json = (await res.json()) as { ok: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      throw new Error(json.error ?? `Failed to update live Studio at ${url}`);
+    }
+    return url;
+  }
   const abs = path.resolve(filePath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, serializeDocument(doc, true), 'utf-8');
@@ -116,7 +171,9 @@ export function parseFrameList(val: string | undefined): number[] | undefined {
 
 export function printOutput(jsonMode: boolean, data: unknown, humanText?: string): void {
   if (jsonMode) {
-    process.stdout.write(`${JSON.stringify({ ok: true, ...(typeof data === 'object' && data !== null ? data : { result: data }) }, null, 2)}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, ...(typeof data === 'object' && data !== null ? data : { result: data }) }, null, 2)}\n`,
+    );
   } else if (humanText !== undefined) {
     process.stdout.write(`${humanText}\n`);
   } else {

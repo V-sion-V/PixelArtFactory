@@ -34,8 +34,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--layer <selector>', 'Target layer (id, name, or index)')
     .option('--frame <n>', 'Target frame index')
     .option('--blend', 'Alpha-blend over existing pixel instead of replacing')
-    .action((file: string, x: string, y: string, color: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, color: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'set-pixels',
         pixels: [{ x: Number(x), y: Number(y), color }],
@@ -43,7 +43,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Set pixel (${x},${y}) = ${color}`);
     });
 
@@ -54,8 +54,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
     .option('--blend', 'Alpha-blend over existing pixels')
-    .action((file: string, opts: { data: string; layer?: string; frame?: string; blend?: boolean }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { data: string; layer?: string; frame?: string; blend?: boolean }) => {
+      const doc = await loadDocumentFile(file);
       const raw = opts.data.startsWith('@') ? fs.readFileSync(opts.data.slice(1), 'utf-8') : opts.data;
       const pixels = JSON.parse(raw) as Array<{ x: number; y: number; color: string }>;
       const res = applyOperation(doc, {
@@ -65,7 +65,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Painted ${res.details?.pixelsAffected ?? 0} pixel(s)`);
     });
 
@@ -83,8 +83,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--erase', 'Erase instead of paint')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const points = parsePointsString(String(opts.points));
       const res = applyOperation(doc, {
         type: 'stroke',
@@ -95,7 +95,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Painted stroke (${res.details?.pixelsAffected ?? 0} px affected)`);
     });
 
@@ -108,8 +108,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--opacity <0-255>', 'Eraser strength 0-255', '255')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const points = parsePointsString(String(opts.points));
       const res = applyOperation(doc, {
         type: 'stroke',
@@ -119,7 +119,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Erased ${res.details?.pixelsAffected ?? 0} pixel(s)`);
     });
 
@@ -135,8 +135,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--erase', 'Erase line')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x0: string, y0: string, x1: string, y1: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x0: string, y0: string, x1: string, y1: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'line',
         x0: Number(x0),
@@ -149,7 +149,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Drew line (${x0},${y0})->(${x1},${y1})`);
     });
 
@@ -164,8 +164,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--erase', 'Erase rectangle')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x: string, y: string, w: string, h: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, w: string, h: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'rect',
         x: Number(x),
@@ -179,7 +179,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Drew rect (${x},${y} ${w}x${h}) filled=${Boolean(opts.filled)}`);
     });
 
@@ -194,8 +194,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--erase', 'Erase ellipse')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x: string, y: string, w: string, h: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, w: string, h: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'ellipse',
         x: Number(x),
@@ -209,7 +209,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Drew ellipse (${x},${y} ${w}x${h}) filled=${Boolean(opts.filled)}`);
     });
 
@@ -221,8 +221,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--global', 'Non-contiguous global fill across entire canvas')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'fill',
         x: Number(x),
@@ -233,7 +233,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Flood-filled ${res.details?.pixelsAffected ?? 0} pixel(s)`);
     });
 
@@ -244,8 +244,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--layer-only', 'Sample only active/specified layer instead of composited frame')
     .option('--layer <selector>', 'Target layer when --layer-only is set')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, x: string, y: string, opts: Record<string, string | boolean | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const target = (opts.target as 'fg' | 'bg' | 'none') ?? 'fg';
       const res = applyOperation(doc, {
         type: 'eyedrop',
@@ -256,7 +256,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer as string | undefined,
         frame: parseOptionalInt(opts.frame as string | undefined),
       });
-      if (target !== 'none') saveDocumentFile(file, doc);
+      if (target !== 'none') await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Picked color at (${x},${y}): ${String(res.details?.color)}`);
     });
 
@@ -265,14 +265,14 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .description('Clear active selection (or entire cel if no selection)')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: { layer?: string; frame?: string }) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: { layer?: string; frame?: string }) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'clear',
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, 'Cleared pixels');
     });
 
@@ -284,8 +284,8 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
     .option('--scope <cel|layer|all>', 'Target scope', 'cel')
     .option('--layer <selector>', 'Target layer')
     .option('--frame <n>', 'Target frame index')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = applyOperation(doc, {
         type: 'auto-outline',
         color: opts.color,
@@ -294,7 +294,7 @@ export function registerDrawCommands(program: Command, isJson: () => boolean): v
         layer: opts.layer,
         frame: parseOptionalInt(opts.frame),
       });
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(isJson(), res, `Applied outline (${res.details?.pixelsAdded ?? 0} px added)`);
     });
 }

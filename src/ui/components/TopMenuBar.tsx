@@ -388,6 +388,29 @@ export const TopMenuBar: React.FC<Props> = ({ store }) => {
         {store.workspacePath ?? `${store.doc.name}.paf.json`} ({store.doc.width}×{store.doc.height})
       </div>
 
+      {store.liveStatus && (
+        <button
+          className={store.liveStatus.connected ? 'active' : ''}
+          style={
+            store.liveStatus.connected
+              ? {
+                  background: 'rgba(99, 199, 77, 0.16)',
+                  borderColor: 'rgba(99, 199, 77, 0.6)',
+                  color: '#8ee878',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 11,
+                }
+              : undefined
+          }
+          title={`Live Agent API active at ${store.liveStatus.url} — Agents can connect from any workspace via \`paf live info\` or \`@live\``}
+          onClick={() => {
+            store.showToast(`Live API: ${store.liveStatus?.url} (CLI target: @live)`);
+          }}
+        >
+          ● LIVE :{store.liveStatus.port}
+        </button>
+      )}
+
       {store.workspacePath && (
         <button
           className={store.autoSync ? 'active' : ''}

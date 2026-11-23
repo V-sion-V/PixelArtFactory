@@ -8,35 +8,41 @@ import {
   type Operation,
 } from '../../core/index.js';
 import {
+  isLiveTarget,
   loadDocumentFile,
   parseOptionalInt,
   parseRegionString,
   printOutput,
   readStdinUtf8,
+  resolveTargetLiveUrl,
   saveDocumentFile,
 } from '../fs-io.js';
 
 export function registerProjectCommands(program: Command, isJson: () => boolean): void {
   program
     .command('new <file>')
-    .description('Create a new .paf.json pixel art project')
+    .description('Create a new .paf.json pixel art project (or pass @live to reset running Studio)')
     .option('-W, --width <px>', 'Canvas width in pixels', '32')
     .option('-H, --height <px>', 'Canvas height in pixels', '32')
     .option('--name <name>', 'Document display name')
     .option('--palette <preset>', 'Palette preset (endesga32, db32, pico8, sweetie16, gameboy, grayscale16)', 'endesga32')
     .option('--duration <ms>', 'Default frame duration in ms', '120')
-    .action((file: string, opts: Record<string, string>) => {
+    .action(async (file: string, opts: Record<string, string>) => {
       const width = Number(opts.width);
       const height = Number(opts.height);
       const durationMs = Number(opts.duration);
       const doc = createDocument({
-        name: opts.name ?? file.replace(/^.*[\\/]/, '').replace(/\.paf(\.json)?$/i, ''),
+        name:
+          opts.name ??
+          (isLiveTarget(file)
+            ? 'sprite'
+            : file.replace(/^.*[\\/]/, '').replace(/\.paf(\.json)?$/i, '')),
         width,
         height,
         palette: opts.palette,
         frameDurationMs: durationMs,
       });
-      const savedPath = saveDocumentFile(file, doc);
+      const savedPath = await saveDocumentFile(file, doc);
       printOutput(
         isJson(),
         { file: savedPath, width: doc.width, height: doc.height, palette: opts.palette, info: inspectDocumentInfo(doc) },
@@ -46,9 +52,9 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
 
   program
     .command('info <file>')
-    .description('Show project metadata: dimensions, layers, frames, tags, palette, selection')
-    .action((file: string) => {
-      const doc = loadDocumentFile(file);
+    .description('Show project metadata: dimensions, layers, frames, tags, palette, selection (supports @live)')
+    .action(async (file: string) => {
+      const doc = await loadDocumentFile(file);
       const info = inspectDocumentInfo(doc);
       const lines = [
         `Project: ${info.name} (${info.width}x${info.height})`,
@@ -68,13 +74,13 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
 
   program
     .command('inspect <file>')
-    .description('Inspect canvas pixels as ASCII grid, ANSI truecolor preview, or JSON')
+    .description('Inspect canvas pixels as ASCII grid, ANSI truecolor preview, or JSON (supports @live)')
     .option('--frame <n>', 'Frame index (defaults to active frame)')
     .option('--layer <selector>', 'Inspect only a single layer (id, name, or index)')
     .option('--region <x,y,w,h>', 'Sub-region to inspect')
     .option('--format <fmt>', 'Output format: ascii | ansi', 'ascii')
-    .action((file: string, opts: Record<string, string | undefined>) => {
-      const doc = loadDocumentFile(file);
+    .action(async (file: string, opts: Record<string, string | undefined>) => {
+      const doc = await loadDocumentFile(file);
       const res = inspectFrameCanvas(doc, {
         frame: parseOptionalInt(opts.frame),
         layer: opts.layer,
@@ -86,12 +92,11 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
 
   program
     .command('exec <file>')
-    .description('Execute a batch of JSON Operation objects atomically on a project')
+    .description('Execute a batch of JSON Operation objects atomically on a project (supports @live)')
     .option('--ops <path>', 'Path to a JSON file containing an Operation[] array (or { operations: [...] })')
     .option('--inline <json>', 'Inline JSON array of Operation objects')
     .option('--stdin', 'Read JSON Operation[] array from stdin')
     .action(async (file: string, opts: { ops?: string; inline?: string; stdin?: boolean }) => {
-      const doc = loadDocumentFile(file);
       let raw = '';
       if (opts.ops) {
         raw = fs.readFileSync(opts.ops, 'utf-8');
@@ -107,8 +112,35 @@ export function registerProjectCommands(program: Command, isJson: () => boolean)
       if (!Array.isArray(ops)) {
         throw new Error('Operations payload must be a JSON array or { operations: [...] }');
       }
+
+      if (isLiveTarget(file)) {
+        const url = await resolveTargetLiveUrl(file);
+        const resp = await fetch(`${url}/api/live/exec`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operations: ops }),
+        });
+        const json = (await resp.json()) as {
+          ok: boolean;
+          count?: number;
+          results?: unknown[];
+          revision?: number;
+          error?: string;
+        };
+        if (!resp.ok || !json.ok) {
+          throw new Error(json.error ?? `Live exec failed on ${url}`);
+        }
+        printOutput(
+          isJson(),
+          { file: url, count: json.count, revision: json.revision, results: json.results },
+          `Executed ${json.count} live operation(s) on ${url} (rev=${json.revision})`,
+        );
+        return;
+      }
+
+      const doc = await loadDocumentFile(file);
       const results = applyOperations(doc, ops);
-      saveDocumentFile(file, doc);
+      await saveDocumentFile(file, doc);
       printOutput(
         isJson(),
         { file, count: results.length, results },
