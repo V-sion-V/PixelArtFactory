@@ -105,7 +105,27 @@ paf live export gif --out ./assets/hero.gif --scale 4 --json
 paf studio stop --json
 ```
 
-### 4. Run Tests & Typecheck
+### 4. Installing on Another Computer (From Git / Copied Repository)
+
+**Prerequisite**: Node.js v20+ (includes `npm`).
+
+1. Clone this repository (or copy the folder without `node_modules/` and `dist/`) onto the target machine.
+2. Run the 4 setup commands inside the repository root:
+   ```bash
+   npm install           # Install dependencies
+   npm run build         # Build web GUI (dist/web) and CLI (dist/cli/index.js)
+   npm link              # Install global `paf` command onto PATH (prefix `sudo` on macOS/Linux if needed)
+   npm run install-skill # Install global `pixel-art-factory` Skill into ~/.gemini/config/skills/
+   ```
+3. Verify from **any other directory**:
+   ```bash
+   paf --version
+   paf studio start --open
+   ```
+   - Antigravity agents in any workspace on that computer will now automatically discover `pixel-art-factory` and can launch or connect to your running Studio.
+   - To use the skill with other agent tools (Claude Code / Codex / Cursor), copy `skills/pixel-art-factory/` into that tool's global skills folder.
+
+### 5. Run Tests & Typecheck
 ```bash
 npm run typecheck
 npm test
